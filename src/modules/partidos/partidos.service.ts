@@ -514,11 +514,21 @@ export class PartidosService {
           );
         }
         const [torneoRows]: any = await conn.query(
-          "SELECT id, deporte FROM torneo WHERE id = ?",
+          "SELECT id, deporte, DATE_FORMAT(fecha_inicio, '%Y-%m-%d') AS fecha_inicio FROM torneo WHERE id = ?",
           [partido.fk_torneo_id],
         );
         if (torneoRows && torneoRows.length > 0) {
           const torneoDeporte = torneoRows[0].deporte;
+
+          const inicioTorneo = torneoRows[0].fecha_inicio as string | null;
+
+          if (inicioTorneo && fechaClean < inicioTorneo) {
+            throw new AppError(
+              `No se puede programar un partido antes del inicio del torneo (${inicioTorneo})`,
+              400,
+            );
+          }
+
           if (
             normalizeSport(cancha.deporte) !== normalizeSport(torneoDeporte)
           ) {
@@ -584,8 +594,7 @@ export class PartidosService {
       const p = store.partidos.find((part) => part.id === partidoId);
       if (!p) throw new AppError("Partido no encontrado", 404);
       const cancha = store.canchas.find((ca) => ca.id === targetCanchaId);
-      if (!cancha)
-        throw new AppError("La cancha especificada no existe", 404);
+      if (!cancha) throw new AppError("La cancha especificada no existe", 404);
       if (!cancha.activa) {
         throw new AppError(
           `La cancha "${cancha.nombre}" está en mantenimiento y no admite partidos`,
@@ -593,6 +602,14 @@ export class PartidosService {
         );
       }
       const torneo = store.torneos.find((t) => t.id === p.fk_torneo_id);
+
+      if (torneo?.fecha_inicio && fechaClean < torneo.fecha_inicio) {
+        throw new AppError(
+          `No se puede programar un partido antes del inicio del torneo (${torneo.fecha_inicio})`,
+          400,
+        );
+      }
+
       if (
         torneo &&
         normalizeSport(cancha.deporte) !== normalizeSport(torneo.deporte)

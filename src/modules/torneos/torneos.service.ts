@@ -252,16 +252,53 @@ export class TorneosService {
     const n = teamsList.length;
     const totalFechas = n - 1;
     const partidosPorFecha = n / 2;
+
+    // Respetar la fecha de inicio configurada para el torneo.
+    const fechaInicioTorneo =
+      torneo.fecha_inicio instanceof Date
+        ? formatLocalDate(torneo.fecha_inicio)
+        : String(torneo.fecha_inicio ?? "").slice(0, 10);
+
+    const hoyArgentina = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "America/Argentina/Buenos_Aires",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+
+    // Si no se especifica una fecha, usar la posterior
+    // entre el día actual y el inicio del torneo.
     const cleanInicio = fechaInicioStr
       ? fechaInicioStr.includes("T")
         ? fechaInicioStr.split("T")[0]
-        : fechaInicioStr
-      : formatLocalDate(new Date());
+        : fechaInicioStr.trim()
+      : fechaInicioTorneo > hoyArgentina
+        ? fechaInicioTorneo
+        : hoyArgentina;
+
+    if (fechaInicioTorneo && cleanInicio < fechaInicioTorneo) {
+      throw new AppError(
+        `El fixture no puede comenzar antes del inicio del torneo (${fechaInicioTorneo})`,
+        400,
+      );
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanInicio)) {
+      throw new AppError("Formato de fecha inválido (use YYYY-MM-DD)", 400);
+    }
+
     const [iy, im, iday] = cleanInicio.split("-").map(Number);
     const baseDate = new Date(iy, im - 1, iday);
-    if (Number.isNaN(baseDate.getTime())) {
+
+    if (
+      Number.isNaN(baseDate.getTime()) ||
+      baseDate.getFullYear() !== iy ||
+      baseDate.getMonth() !== im - 1 ||
+      baseDate.getDate() !== iday
+    ) {
       throw new AppError("Fecha de inicio inválida para el fixture", 400);
     }
+
     // Ajustar fecha base al sábado correspondiente (RF-06)
     const dow = baseDate.getDay();
     if (dow !== 6) {
