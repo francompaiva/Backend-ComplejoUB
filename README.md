@@ -26,7 +26,7 @@ El código fuente sigue el patrón modular por dominio: cada funcionalidad agrup
 ```
 Backend-ComplejoUB/
 ├── database/                          # Scripts SQL DDL, DML y lógica procedural
-│   ├── schema.sql                     # Creación de BD y 11 tablas relacionales con restricciones
+│   ├── schema.sql                     # Creación de las 12 tablas relacionales con restricciones
 │   ├── procedures_and_triggers.sql    # Procedimientos almacenados y triggers de negocio
 │   └── seeds.sql                      # Datos iniciales (usuarios, canchas, torneos y partidos)
 ├── src/
@@ -34,10 +34,15 @@ Backend-ComplejoUB/
 │   ├── routes.ts                      # Router centralizado (montado bajo /api/v1)
 │   ├── config/
 │   │   ├── env.ts                     # Validación tipada de variables de entorno
-│   │   ├── database.ts                # Pool de conexiones MySQL y detección de estado
-│   │   └── in-memory-store.ts         # Base de datos en memoria para fallback y tests
+│   │   ├── database.ts                # Pool de conexiones MySQL y reconexión automática
+│   │   ├── constants.ts               # Reglas de negocio en números (30%, 24 hs, 3 faltas...)
+│   │   ├── migraciones.ts             # Columnas y tablas faltantes, sin borrar datos
+│   │   ├── swagger.ts                 # Documentación OpenAPI de la API
+│   │   └── in-memory-store.ts         # Almacén en memoria, solo para las pruebas unitarias
 │   ├── middlewares/
-│   │   ├── auth.middleware.ts         # Verificación JWT y autorización por roles (RBAC)
+│   │   ├── auth.middleware.ts         # Verificación del token JWT
+│   │   ├── role.middleware.ts         # Permisos por rol
+│   │   ├── database.middleware.ts     # Exige MySQL disponible
 │   │   └── error.middleware.ts        # Manejador centralizado de errores y clase AppError
 │   ├── modules/
 │   │   ├── auth/                      # Registro, login y perfil autenticado
@@ -49,9 +54,13 @@ Backend-ComplejoUB/
 │   │   ├── lista-espera/              # Cola reactiva de turnos solicitados
 │   │   ├── sanciones/                 # Tarjetas amarillas, rojas y suspensiones
 │   │   ├── notificaciones/            # Notificaciones internas del sistema
-│   │   └── reportes/                  # Auditoría, facturación y estadísticas de ocupación
+│   │   ├── reportes/                  # Auditoría, facturación y estadísticas de ocupación
+│   │   ├── admin/                     # Clientes, suspensiones, administradores y árbitros
+│   │   └── email/                     # Envío de códigos por Brevo o SMTP
+│   ├── utils/                         # Fechas, transacciones, notificaciones y vencimientos
 │   └── __tests__/
-│       └── business-rules.test.ts     # Pruebas automatizadas de reglas de negocio (RF)
+│       ├── business-rules.test.ts     # 40 pruebas unitarias de reglas de negocio
+│       └── integracion.test.ts        # 23 pruebas de la API completa contra MySQL
 ├── .env.example                       # Plantilla de variables de entorno
 ├── docker-compose.yml                 # Orquestación de contenedores (servicio MySQL 'db')
 ├── package.json                       # Scripts y dependencias del proyecto
@@ -90,16 +99,16 @@ copy .env.example .env
 cp .env.example .env
 ```
 
-Valores por defecto preconfigurados en `.env`:
+Valores principales para completar en `.env` (la lista completa está en `.env.example`):
 ```ini
 PORT=4000
 NODE_ENV=development
 DB_HOST=localhost
 DB_PORT=3306
 DB_USER=root
-DB_PASSWORD=rootpassword
+DB_PASSWORD=tu_password_local_mysql
 DB_NAME=complejo_deportivo
-JWT_SECRET=super_secret_jwt_key_complejo_deportivo_ub_2026
+JWT_SECRET=reemplazar_por_una_clave_propia
 JWT_EXPIRES_IN=7d
 CORS_ORIGIN=http://localhost:5173
 ```
@@ -148,6 +157,7 @@ npm start
 ```
 
 * **URL Base de la API:** `http://localhost:4000/api/v1`
+* **Documentación Swagger:** `http://localhost:4000/api/v1/docs` · publicada: https://backend-complejoub.onrender.com/api/v1/docs
 * **Health Check Endpoint:** `http://localhost:4000/api/v1/health`
 
 ---
@@ -166,7 +176,7 @@ Las de integración requieren una base descartable cuyo nombre termine en `_test
 ### Reglas Verificadas en los Tests:
 * **RF-03:** Cálculo exacto del 30% del costo total como seña obligatoria al reservar un turno de 1 hora.
 * **RF-04:** Cancelación con más de 24 horas de anticipación reintegra la seña; con 24 horas o menos la seña se retiene.
-* **RF-05:** Acumulación de 3 inasistencias en reservas suspende automáticamente la cuenta del usuario por 14 días.
+* **RF-05:** Acumulación de 3 inasistencias consecutivas en reservas suspende automáticamente la cuenta del usuario por 14 días.
 * **RF-07:** Eliminación controlada de torneos por administradores con limpieza de nóminas y fixture.
 * **RF-09:** Algoritmo Round-Robin para torneos: soporte para cantidad impar de equipos asignando de manera rotativa la fecha libre (`canchaId: null`, `visitanteId: null`).
 * **RF-11:** Criterios oficiales de desempate en tabla de posiciones ordenando por: 1° Puntos, 2° Diferencia de Gol (DG) y 3° Goles a Favor (GF).
@@ -189,6 +199,8 @@ Las cuentas de prueba usan la contraseña definida en la variable `INITIAL_SEED_
 
 ## 📡 Principales Endpoints de la API (`/api/v1`)
 
+La lista completa, con parámetros y respuestas, está en Swagger (`/api/v1/docs`).
+
 ### 🔐 Autenticación (`/auth`)
 * `POST /auth/register` — Registro de nuevos clientes.
 * `POST /auth/login` — Autenticación con credenciales; retorna token JWT y datos del usuario.
@@ -196,7 +208,7 @@ Las cuentas de prueba usan la contraseña definida en la variable `INITIAL_SEED_
 
 ### ⚽ Canchas (`/canchas`)
 * `GET  /canchas` — Catálogo de canchas activas (filtrable por deporte: `Futbol 5`, `Futbol 8`, `Futbol 11`, `Tenis`, `Padel`).
-* `GET  /canchas/:id/disponibilidad?fecha=YYYY-MM-DD` — Turnos libres y ocupados entre las 08:00 y las 23:00 (valida bloqueo por torneos en fin de semana, **RF-06**).
+* `GET  /canchas/:id/disponibilidad?fecha=YYYY-MM-DD` — Turnos libres y ocupados entre las 08:00 y las 23:00 (cada partido de torneo bloquea únicamente su cancha y horario, **RF-06**).
 * `POST /canchas` — Creación de nuevas canchas *(Solo Administrador)*.
 
 ### 📅 Reservas (`/reservas`)
@@ -224,7 +236,7 @@ Las cuentas de prueba usan la contraseña definida en la variable `INITIAL_SEED_
 * `POST /equipos/:id/invitar` — Invitación a un jugador por DNI o correo, validando jugador único por torneo (**RF-14 / RF-16**).
 * `POST /equipos/invitaciones/:id/responder` — Aceptación o rechazo de la invitación (**RF-15**).
 * `PUT  /equipos/:id/penalizacion` — Descuento de puntos a un equipo *(Solo Administrador)*.
-* `DELETE /equipos/:id` — Retiro de un equipo antes del fixture *(Solo Administrador)*.
+* `DELETE /equipos/:id` — Retiro de un equipo antes del fixture *(su capitán o Administrador)*.
 
 ### 📊 Reportes y Auditoría (`/reportes`)
 * `GET  /reportes/dashboard` — Resumen ejecutivo de ingresos por señas/turnos, tasa de inasistencias y ocupación de canchas *(Solo Administrador)*.

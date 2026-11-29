@@ -9,11 +9,16 @@ Documentación técnica e interactiva de la API REST del sistema de gestión par
 ### Roles del Sistema y Control de Acceso (RBAC):
 - **Cliente**: Registro público, reserva de turnos, capitanía/inscripción de equipos en torneos, visualización de fixtures y tablas de posiciones.
 - **Árbitro**: Visualización de encuentros asignados, confección de planillas digitales de partido, registro de resultados oficiales y sanciones disciplinarias. *(Nota: Por reglamento deportivo, tiene bloqueada la inscripción y participación como jugador en torneos).*
-- **Administrador**: Gestión operativa de canchas, supervisión general de reservas, confirmación de asistencias/inasistencias, creación y calendarización de torneos y fixtures, designación de árbitros y acceso al dashboard general.
-- **Superadministrador**: Máxima jerarquía institucional. Acceso total a reportes de auditoría y gestión exclusiva del personal oficial (alta directa de administradores/árbitros con DNI, promociones y revocación de privilegios).
+- **Administrador**: Gestión operativa de canchas, supervisión general de reservas, confirmación de asistencias/inasistencias, creación y calendarización de torneos y fixtures, designación de árbitros, clientes y suspensiones, reportes y auditoría.
+- **Superadministrador**: Hereda todos los permisos del Administrador y suma la gestión exclusiva del personal oficial (alta directa de administradores/árbitros con DNI, promociones y revocación de privilegios).
 
 ### Autenticación:
-Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/login\`, copie el token JWT obtenido y colóquelo en el botón **Authorize** superior en el formato: \`Bearer <token>\`.
+Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/login\`, copie el token JWT obtenido y péguelo en el botón **Authorize** superior (solo el token, sin la palabra Bearer).
+
+### Respuestas comunes:
+- Éxito: \`{ "success": true, "data": ... }\`. Error: \`{ "success": false, "error": { "message", "statusCode", "details" } }\`.
+- **400** datos inválidos · **401** sin sesión o sesión vencida · **403** sin permiso · **404** no existe · **409** conflicto con el estado actual · **429** demasiados intentos · **503** base de datos no disponible.
+- Las operaciones marcadas como *deprecated* son alias que se conservan por compatibilidad.
     `,
     contact: {
       name: 'Cátedra Construcción de Software - Universidad de Belgrano',
@@ -24,6 +29,20 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
       url: '/api/v1',
       description: 'Servidor API v1 (Producción / Local)',
     },
+  ],
+  tags: [
+    { name: 'General', description: 'Estado del servicio' },
+    { name: 'Autenticación', description: 'Registro, sesión, perfil y contraseña' },
+    { name: 'Canchas', description: 'Canchas y disponibilidad de turnos' },
+    { name: 'Reservas', description: 'Turnos, señas, cancelaciones y asistencia' },
+    { name: 'Lista de Espera', description: 'Espera de turnos ocupados' },
+    { name: 'Torneos', description: 'Torneos, fixture, posiciones y estadísticas' },
+    { name: 'Equipos y Jugadores', description: 'Inscripción, planteles e invitaciones' },
+    { name: 'Partidos y Planilla Arbitral', description: 'Partidos, árbitros y resultados' },
+    { name: 'Sanciones Disciplinarias', description: 'Tarjetas y sanciones' },
+    { name: 'Notificaciones', description: 'Avisos internos' },
+    { name: 'Administración y Autoridades', description: 'Clientes, administradores y árbitros' },
+    { name: 'Reportes y Auditoría', description: 'Métricas y trazabilidad' },
   ],
   components: {
     securitySchemes: {
@@ -96,8 +115,22 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
           nombre: { type: 'string', example: 'Cancha 5 - Padel Techada' },
           deporte: { type: 'string', enum: ['Futbol 5', 'Futbol 8', 'Futbol 11', 'Tenis', 'Padel'], example: 'Padel' },
           precioHora: { type: 'number', example: 12000 },
+          superficie: { type: 'string', example: 'Césped sintético', default: 'Sintético' },
           techada: { type: 'boolean', example: true },
-          activa: { type: 'boolean', example: true },
+          iluminacion: { type: 'boolean', default: true },
+        },
+      },
+      UpdateCanchaDTO: {
+        type: 'object',
+        description: 'Solo se modifican los campos enviados.',
+        properties: {
+          nombre: { type: 'string', example: 'Cancha 5 - Padel Techada' },
+          deporte: { type: 'string', enum: ['Futbol 5', 'Futbol 8', 'Futbol 11', 'Tenis', 'Padel'], example: 'Padel' },
+          precioHora: { type: 'number', example: 12000 },
+          superficie: { type: 'string', example: 'Césped sintético' },
+          techada: { type: 'boolean' },
+          iluminacion: { type: 'boolean' },
+          activa: { type: 'boolean', description: 'false pone la cancha en mantenimiento' },
         },
       },
       CreateReservaDTO: {
@@ -105,32 +138,32 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
         required: ['canchaId', 'fecha', 'hora'],
         properties: {
           canchaId: { type: 'integer', example: 1 },
-          fecha: { type: 'string', format: 'date', example: '2026-10-25' },
+          fecha: { type: 'string', format: 'date', example: '2027-03-06' },
           hora: { type: 'string', example: '18:00', description: 'Hora en punto formato HH:mm' },
-          metodoPago: { type: 'string', enum: ['MERCADO_PAGO', 'EFECTIVO', 'TRANSFERENCIA'], default: 'MERCADO_PAGO' },
         },
       },
       CreateTorneoDTO: {
         type: 'object',
-        required: ['nombre', 'deporte', 'costoInscripcion', 'valorPartido', 'maxEquipos', 'minJugadores', 'maxJugadores'],
+        required: ['nombre', 'deporte', 'costoInscripcion', 'valorPartido', 'maxEquipos'],
         properties: {
-          nombre: { type: 'string', example: 'Torneo Clausura UB 2026' },
+          nombre: { type: 'string', example: 'Torneo Apertura UB 2027' },
           deporte: { type: 'string', enum: ['Futbol 5', 'Futbol 8', 'Futbol 11', 'Tenis', 'Padel'], example: 'Futbol 5' },
           costoInscripcion: { type: 'number', example: 35000 },
           valorPartido: { type: 'number', example: 6000 },
-          maxEquipos: { type: 'integer', example: 8 },
-          minJugadores: { type: 'integer', example: 5 },
-          maxJugadores: { type: 'integer', example: 12 },
-          fechaInicio: { type: 'string', format: 'date', example: '2026-11-01' },
-          fechaFin: { type: 'string', format: 'date', example: '2026-12-20' },
+          maxEquipos: { type: 'integer', minimum: 2, maximum: 32, example: 8 },
+          minJugadoresEquipo: { type: 'integer', example: 5, description: 'Por defecto, según el deporte. Pádel: 2. Tenis: 1.' },
+          maxJugadoresEquipo: { type: 'integer', example: 10, description: 'Por defecto, según el deporte. Pádel y tenis: 2.' },
+          fechaInicio: { type: 'string', format: 'date', example: '2027-03-06', description: 'Debe ser posterior a hoy' },
+          fechaFin: { type: 'string', format: 'date', example: '2027-05-30' },
+          premio: { type: 'string', maxLength: 255, example: 'Trofeo y medallas' },
           reglamento: { type: 'string', example: 'Reglamento general del campeonato.' },
         },
       },
       PlayerInscripcionDTO: {
         type: 'object',
-        required: ['name', 'dni', 'position'],
+        required: ['dni', 'position'],
         properties: {
-          name: { type: 'string', example: 'Enzo Fernández' },
+          name: { type: 'string', example: 'Enzo Fernández', description: 'Opcional: se usa el nombre registrado de la cuenta' },
           dni: { type: 'string', example: '42991442', description: 'DNI de jugador registrado previamente en el sistema' },
           position: { type: 'string', example: 'Mediocampista' },
           dorsal: { type: 'integer', example: 8 },
@@ -138,7 +171,7 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
       },
       InscribirEquipoDTO: {
         type: 'object',
-        required: ['torneoId', 'nombreEquipo', 'players'],
+        required: ['torneoId', 'nombreEquipo'],
         properties: {
           torneoId: { type: 'integer', example: 1 },
           nombreEquipo: { type: 'string', example: 'Los Leones FC' },
@@ -150,8 +183,9 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
       },
       InvitarJugadorDTO: {
         type: 'object',
+        description: 'Se indica el DNI o el correo del jugador.',
         properties: {
-          email: { type: 'string', format: 'email', example: 'jugador@ejemplo.com' },
+          emailUsuario: { type: 'string', format: 'email', example: 'jugador@ejemplo.com' },
           dni: { type: 'string', example: '38999111' },
           dorsal: { type: 'integer', example: 7 },
         },
@@ -170,6 +204,33 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
           golesLocal: { type: 'integer', minimum: 0, example: 3 },
           golesVisitante: { type: 'integer', minimum: 0, example: 2 },
           observaciones: { type: 'string', example: 'Partido disputado con normalidad. Sin amonestados graves.' },
+          tarjetas: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['jugadorId', 'equipoId', 'tipo', 'minuto'],
+              properties: {
+                jugadorId: { type: 'integer', example: 10 },
+                equipoId: { type: 'integer', example: 1 },
+                tipo: { type: 'string', enum: ['AMARILLA', 'ROJA'], example: 'AMARILLA' },
+                minuto: { type: 'integer', minimum: 1, maximum: 90, example: 35 },
+                motivo: { type: 'string', maxLength: 300, example: 'Falta reiterada' },
+              },
+            },
+          },
+          goleadores: {
+            type: 'array',
+            description: 'Solo en fútbol',
+            items: {
+              type: 'object',
+              required: ['jugadorId', 'equipoId', 'cantidad'],
+              properties: {
+                jugadorId: { type: 'integer', example: 10 },
+                equipoId: { type: 'integer', example: 1 },
+                cantidad: { type: 'integer', minimum: 1, example: 2 },
+              },
+            },
+          },
         },
       },
       AsignarArbitroDTO: {
@@ -183,7 +244,7 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
         type: 'object',
         required: ['estado'],
         properties: {
-          estado: { type: 'string', enum: ['PROGRAMADO', 'DISPUTADO', 'SUSPENDIDO', 'REPROGRAMADO'], example: 'DISPUTADO' },
+          estado: { type: 'string', enum: ['PROGRAMADO', 'SUSPENDIDO'], example: 'SUSPENDIDO', description: 'PROGRAMADO reactiva un partido suspendido. DISPUTADO y REPROGRAMADO se alcanzan con sus propias operaciones.' },
         },
       },
       ReprogramarPartidoDTO: {
@@ -191,20 +252,20 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
         required: ['fecha', 'hora'],
         properties: {
           canchaId: { type: 'integer', example: 2 },
-          fecha: { type: 'string', format: 'date', example: '2026-11-05' },
+          fecha: { type: 'string', format: 'date', example: '2027-03-13' },
           hora: { type: 'string', example: '20:00' },
         },
       },
       CrearAdminDTO: {
         type: 'object',
-        required: ['nombre', 'email', 'contrasena', 'dni', 'rol'],
+        required: ['nombre', 'email', 'contrasena', 'dni'],
         properties: {
           nombre: { type: 'string', example: 'Marcos Pérez (Árbitro)' },
           email: { type: 'string', format: 'email', example: 'marcos.ref@complejoub.com' },
           contrasena: { type: 'string', format: 'password', minLength: 6, example: 'ArbitroPass_2026!' },
           dni: { type: 'string', pattern: '^\\d{7,8}$', example: '33444555', description: 'DNI numérico obligatorio de 7 u 8 dígitos' },
           rol: { type: 'string', enum: ['Administrador', 'Arbitro'], example: 'Arbitro' },
-          telefono: { type: 'string', example: '+54 11 9988-7766' },
+          telefono: { type: 'string', example: '+54 11 0000-0000' },
         },
       },
       PromoverUsuarioDTO: {
@@ -212,7 +273,7 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
         required: ['email'],
         properties: {
           email: { type: 'string', format: 'email', example: 'usuario.cliente@ejemplo.com' },
-          targetRole: { type: 'string', enum: ['Administrador', 'Arbitro'], default: 'Administrador' },
+          rol: { type: 'string', enum: ['Administrador', 'Arbitro'], default: 'Administrador' },
         },
       },
       CreateSancionDTO: {
@@ -220,8 +281,8 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
         required: ['usuarioId', 'tipoSancion', 'descripcion'],
         properties: {
           usuarioId: { type: 'integer', example: 10 },
-          partidoId: { type: 'integer', example: 4 },
-          tipoSancion: { type: 'string', enum: ['Amarilla', 'Roja', 'Suspension'], example: 'Roja' },
+          partidoId: { type: 'integer', example: 4, description: 'Obligatorio si la carga un árbitro' },
+          tipoSancion: { type: 'string', maxLength: 50, example: 'Tarjeta Roja' },
           descripcion: { type: 'string', example: 'Conducta antideportiva en el minuto 35 del encuentro.' },
         },
       },
@@ -230,7 +291,7 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
         required: ['canchaId', 'fecha', 'hora'],
         properties: {
           canchaId: { type: 'integer', example: 1 },
-          fecha: { type: 'string', format: 'date', example: '2026-10-30' },
+          fecha: { type: 'string', format: 'date', example: '2027-03-06' },
           hora: { type: 'string', example: '19:00' },
         },
       },
@@ -243,7 +304,7 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
     '/health': {
       get: {
         summary: 'Estado de salud del servidor y conexión a MySQL',
-        description: 'Endpoint público para monitoreo de infraestructura (Render/Railway). Informa estado de conectividad a la base de datos.',
+        description: 'Endpoint público para monitoreo de infraestructura (Render/Railway). Informa el último estado conocido de la base, sin despertarla.',
         tags: ['General'],
         responses: {
           200: {
@@ -263,6 +324,18 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
               },
             },
           },
+        },
+      },
+    },
+
+    '/health/db': {
+      get: {
+        summary: 'Comprobar la conexión a MySQL',
+        description: 'Consulta la base de forma activa y la despierta si estaba suspendida.',
+        tags: ['General'],
+        responses: {
+          200: { description: 'Base conectada.' },
+          503: { description: 'La base no responde.' },
         },
       },
     },
@@ -294,6 +367,7 @@ Registra una nueva cuenta forzando el rol seguro **Cliente**.
           201: { description: 'Registro iniciado exitosamente. Código OTP enviado/generado.' },
           400: { description: 'Datos inválidos o formato de DNI incorrecto.' },
           409: { description: 'El correo electrónico o el DNI ya pertenecen a otro usuario registrado.' },
+          429: { description: 'Debe esperar 60 segundos antes de solicitar otro código.' },
         },
       },
     },
@@ -303,7 +377,7 @@ Registra una nueva cuenta forzando el rol seguro **Cliente**.
         description: `
 Activa la cuenta del usuario validando el código de 6 dígitos enviado por correo.
 - **Seguridad:** Aplica límite estricto de máximo 5 intentos fallidos (HTTP 429).
-- Admite código maestro universal en entornos dev/testing (\`OTP_MASTER_CODE\`).
+- El código maestro (\`OTP_MASTER_CODE\`) solo existe en desarrollo: se ignora en producción.
 - Al validarse, la cuenta queda verificada (\`email_verificado = true\`) y entrega el token JWT para ingreso directo.
         `,
         tags: ['Autenticación'],
@@ -319,6 +393,7 @@ Activa la cuenta del usuario validando el código de 6 dígitos enviado por corr
           200: { description: 'Cuenta activada correctamente con JWT de sesión devuelto.' },
           400: { description: 'Código inválido o vencido.' },
           404: { description: 'Usuario no encontrado.' },
+          409: { description: 'La cuenta ya está verificada.' },
           429: { description: 'Límite máximo de 5 intentos fallidos superado. Debe solicitar un nuevo código.' },
         },
       },
@@ -395,7 +470,8 @@ Genera un nuevo código de activación de 6 dígitos para cuentas pendientes de 
             },
           },
           401: { description: 'Credenciales inválidas.' },
-          403: { description: 'Cuenta pendiente de activación o suspendida.' },
+          403: { description: 'Cuenta pendiente de activación o inactiva. Una cuenta suspendida sí puede ingresar.' },
+          429: { description: 'Ocho intentos fallidos bloquean el ingreso por 15 minutos.' },
         },
       },
     },
@@ -408,6 +484,58 @@ Genera un nuevo código de activación de 6 dígitos para cuentas pendientes de 
         responses: {
           200: { description: 'Perfil de usuario obtenido.' },
           401: { description: 'No autenticado o token vencido.' },
+        },
+      },
+    },
+    '/auth/recuperar': {
+      post: {
+        summary: 'Solicitar código para restablecer la contraseña',
+        description: 'Solo para clientes verificados. El código vence a los 15 minutos.',
+        tags: ['Autenticación'],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['email'], properties: { email: { type: 'string', format: 'email', example: 'usuario@ejemplo.com' } } } } } },
+        responses: {
+          200: { description: 'Respuesta genérica: no revela si el correo existe.' },
+          400: { description: 'Falta el correo.' },
+          429: { description: 'Debe esperar 60 segundos.' },
+        },
+      },
+    },
+    '/auth/restablecer': {
+      post: {
+        summary: 'Restablecer la contraseña con el código recibido',
+        description: 'Admite hasta 5 intentos por código.',
+        tags: ['Autenticación'],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['email', 'codigo', 'contrasena'], properties: { email: { type: 'string', format: 'email', example: 'usuario@ejemplo.com' }, codigo: { type: 'string', example: '482910' }, contrasena: { type: 'string', format: 'password', minLength: 6, maxLength: 72 } } } } } },
+        responses: {
+          200: { description: 'Contraseña restablecida.' },
+          400: { description: 'Código inválido o vencido, o contraseña no válida.' },
+        },
+      },
+    },
+    '/auth/contrasena': {
+      put: {
+        summary: 'Cambiar la contraseña propia',
+        tags: ['Autenticación'],
+        security: [{ bearerAuth: [] }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['actual', 'nueva'], properties: { actual: { type: 'string', format: 'password', minLength: 6, maxLength: 72 }, nueva: { type: 'string', format: 'password', minLength: 6, maxLength: 72 } } } } } },
+        responses: {
+          200: { description: 'Contraseña actualizada.' },
+          400: { description: 'La contraseña actual es incorrecta o la nueva no es válida.' },
+          401: { description: 'No autenticado.' },
+          429: { description: 'Demasiados intentos fallidos.' },
+        },
+      },
+    },
+    '/auth/perfil': {
+      put: {
+        summary: 'Actualizar nombre y teléfono propios',
+        tags: ['Autenticación'],
+        security: [{ bearerAuth: [] }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['nombre'], properties: { nombre: { type: 'string', minLength: 3, maxLength: 100, example: 'Lucas Díaz' }, telefono: { type: 'string', example: '+54 11 4567-8901' } } } } } },
+        responses: {
+          200: { description: 'Perfil actualizado.' },
+          400: { description: 'Datos inválidos.' },
+          401: { description: 'No autenticado.' },
         },
       },
     },
@@ -433,7 +561,7 @@ Permite asentar o corregir el DNI propio.
           200: { description: 'DNI actualizado exitosamente.' },
           400: { description: 'Formato de DNI inválido.' },
           401: { description: 'No autenticado.' },
-          409: { description: 'El DNI ingresado ya se encuentra registrado por otro usuario.' },
+          409: { description: 'El DNI ingresado ya se encuentra registrado por otro usuario, o integra un equipo en un torneo activo.' },
         },
       },
     },
@@ -444,11 +572,10 @@ Permite asentar o corregir el DNI propio.
     '/canchas': {
       get: {
         summary: 'Listar canchas deportivas del complejo',
-        description: 'Consulta pública de canchas con filtros opcionales por deporte y estado activo.',
+        description: 'Consulta pública de las canchas habilitadas, con filtro opcional por deporte.',
         tags: ['Canchas'],
         parameters: [
           { name: 'deporte', in: 'query', schema: { type: 'string' }, description: 'Filtrar por deporte (ej: Futbol 5, Padel)' },
-          { name: 'activa', in: 'query', schema: { type: 'boolean' }, description: 'Filtrar solo canchas habilitadas' },
         ],
         responses: {
           200: { description: 'Listado de canchas obtenido.' },
@@ -471,6 +598,19 @@ Permite asentar o corregir el DNI propio.
           201: { description: 'Cancha creada exitosamente.' },
           400: { description: 'Datos incompletos o inválidos.' },
           403: { description: 'Requiere rol Administrador o Superadministrador.' },
+          409: { description: 'Ya existe una cancha con ese nombre.' },
+        },
+      },
+    },
+    '/canchas/admin/todas': {
+      get: {
+        summary: 'Listar todas las canchas, incluidas las que están en mantenimiento (Administrador)',
+        tags: ['Canchas'],
+        security: [{ bearerAuth: [] }],
+        responses: {
+          200: { description: 'Listado de canchas.' },
+          401: { description: 'No autenticado.' },
+          403: { description: 'Requiere rol Administrador.' },
         },
       },
     },
@@ -493,7 +633,7 @@ Permite asentar o corregir el DNI propio.
           required: true,
           content: {
             'application/json': {
-              schema: { $ref: '#/components/schemas/CreateCanchaDTO' },
+              schema: { $ref: '#/components/schemas/UpdateCanchaDTO' },
             },
           },
         },
@@ -501,6 +641,7 @@ Permite asentar o corregir el DNI propio.
           200: { description: 'Cancha modificada exitosamente.' },
           403: { description: 'Requiere rol Administrador.' },
           404: { description: 'Cancha no encontrada.' },
+          409: { description: 'Nombre repetido, o cambio de deporte con turnos pendientes.' },
         },
       },
       delete: {
@@ -512,6 +653,7 @@ Permite asentar o corregir el DNI propio.
           200: { description: 'Cancha dada de baja.' },
           403: { description: 'Requiere rol Administrador.' },
           404: { description: 'Cancha no encontrada.' },
+          409: { description: 'Tiene reservas o partidos pendientes.' },
         },
       },
     },
@@ -527,7 +669,7 @@ Calcula los horarios disponibles en intervalos de 1 hora (08:00 a 23:00).
         tags: ['Canchas'],
         parameters: [
           { name: 'id', in: 'path', required: true, schema: { type: 'integer' } },
-          { name: 'fecha', in: 'query', required: true, schema: { type: 'string', format: 'date' }, example: '2026-10-25' },
+          { name: 'fecha', in: 'query', required: true, schema: { type: 'string', format: 'date' }, example: '2027-03-06' },
         ],
         responses: {
           200: { description: 'Lista de horarios con estado de disponibilidad.' },
@@ -542,13 +684,11 @@ Calcula los horarios disponibles en intervalos de 1 hora (08:00 a 23:00).
     '/reservas': {
       get: {
         summary: 'Listar todas las reservas del complejo (Administrador / Superadministrador)',
-        description: 'Supervisión integral de reservas con filtros por fecha, cancha y estado.',
+        description: 'Supervisión integral de reservas, con filtro opcional por fecha.',
         tags: ['Reservas'],
         security: [{ bearerAuth: [] }],
         parameters: [
           { name: 'fecha', in: 'query', schema: { type: 'string', format: 'date' } },
-          { name: 'canchaId', in: 'query', schema: { type: 'integer' } },
-          { name: 'estado', in: 'query', schema: { type: 'string', enum: ['CONFIRMADA', 'CANCELADA', 'FINALIZADA', 'INASISTENCIA'] } },
         ],
         responses: {
           200: { description: 'Listado completo de reservas.' },
@@ -558,7 +698,9 @@ Calcula los horarios disponibles en intervalos de 1 hora (08:00 a 23:00).
       post: {
         summary: 'Crear nueva reserva de turno con seña reglamentaria (Cliente / Administrador)',
         description: `
-Reserva un turno de cancha con cobro de seña.
+Reserva un turno de una hora y registra la seña del 30% (pago simulado).
+- **Límites:** hasta 90 días de anticipación; cada cliente, hasta 3 turnos por día y uno por horario.
+- **Lista de espera:** respeta los 30 minutos de prioridad del usuario avisado.
 - **Protección contra duplicados (BUG-004):** Manejo transaccional bajo alta concurrencia que previene reservas solapadas en la misma cancha, fecha y hora (HTTP 409 Conflict).
 - **Control de sanciones:** Si el usuario tiene 3 o más inasistencias acumuladas y sanción activa, el sistema bloquea la reserva (HTTP 403).
         `,
@@ -576,7 +718,7 @@ Reserva un turno de cancha con cobro de seña.
           201: { description: 'Reserva creada y turno asegurado.' },
           400: { description: 'Horario o fecha no disponibles.' },
           403: { description: 'Usuario suspendido por acumulación de inasistencias.' },
-          409: { description: 'El turno ya fue reservado por otro usuario de forma concurrente.' },
+          409: { description: 'El turno ya fue reservado, pertenece a un torneo, tiene prioridad de lista de espera o supera el límite diario.' },
         },
       },
     },
@@ -611,7 +753,8 @@ Reserva un turno de cancha con cobro de seña.
         description: `
 Cancela un turno previamente reservado.
 - Si se realiza con más de 24 horas de antelación al turno, el sistema reembolsa la seña abonada.
-- Si se cancela con menos de 24 horas, la seña no se reintegra.
+- Si faltan 24 horas o menos, la seña no se reintegra.
+- Si cancela la administración, la seña se devuelve siempre.
 - El turno queda liberado inmediatamente para que otro cliente pueda reservarlo.
         `,
         tags: ['Reservas'],
@@ -631,9 +774,10 @@ Cancela un turno previamente reservado.
         },
         responses: {
           200: { description: 'Reserva cancelada y turno liberado.' },
-          400: { description: 'La reserva ya se encontraba cancelada o finalizada.' },
+          400: { description: 'La reserva ya se encontraba cancelada.' },
           403: { description: 'No autorizado a cancelar una reserva ajena.' },
           404: { description: 'Reserva no encontrada.' },
+          409: { description: 'El turno ya comenzó o la reserva ya fue procesada.' },
         },
       },
     },
@@ -648,10 +792,12 @@ Registra que el cliente asistió al complejo a disputar el turno.
         tags: ['Reservas'],
         security: [{ bearerAuth: [] }],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: false, content: { 'application/json': { schema: { type: 'object', properties: { saldoCobrado: { type: 'boolean', default: false, description: 'true si se cobró el 70% restante' } } } } } },
         responses: {
           200: { description: 'Asistencia confirmada. Contador de inasistencias reseteado a 0.' },
           403: { description: 'Requiere rol Administrador.' },
           404: { description: 'Reserva no encontrada.' },
+          409: { description: 'El turno no comenzó o ya fue procesado.' },
         },
       },
     },
@@ -661,7 +807,7 @@ Registra que el cliente asistió al complejo a disputar el turno.
         description: `
 Registra que el cliente no concurrió al turno reservado.
 - Marca la reserva en estado **INASISTENCIA**.
-- Incrementa en 1 el contador de inasistencias no justificadas.
+- Incrementa en 1 el contador de inasistencias consecutivas.
 - Si el usuario alcanza 3 inasistencias, el sistema suspende su cuenta automáticamente por 14 días (bloqueando nuevas reservas).
         `,
         tags: ['Reservas'],
@@ -671,6 +817,22 @@ Registra que el cliente no concurrió al turno reservado.
           200: { description: 'Inasistencia asentada y suspensión aplicada si acumuló 3 faltas.' },
           403: { description: 'Requiere rol Administrador.' },
           404: { description: 'Reserva no encontrada.' },
+          409: { description: 'El turno no finalizó o ya fue procesado.' },
+        },
+      },
+    },
+
+    '/reservas/{id}/saldo': {
+      put: {
+        summary: 'Registrar el cobro del 70% restante (Administrador)',
+        tags: ['Reservas'],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: {
+          200: { description: 'Saldo registrado.' },
+          403: { description: 'Requiere rol Administrador.' },
+          404: { description: 'Reserva no encontrada.' },
+          409: { description: 'La asistencia no fue confirmada o el saldo ya estaba registrado.' },
         },
       },
     },
@@ -683,6 +845,7 @@ Registra que el cliente no concurrió al turno reservado.
         summary: 'Listar todos los torneos organizados en el complejo',
         description: 'Consulta pública de certámenes con estado (Inscripción abierta, En curso, Finalizado, Cancelado).',
         tags: ['Torneos'],
+        parameters: [{ name: 'estado', in: 'query', schema: { type: 'string', enum: ['INSCRIPCION_ABIERTA', 'EN_CURSO', 'FINALIZADO', 'CANCELADO'] } }],
         responses: {
           200: { description: 'Listado general de torneos.' },
         },
@@ -704,6 +867,7 @@ Registra que el cliente no concurrió al turno reservado.
           201: { description: 'Torneo creado con inscripciones abiertas.' },
           400: { description: 'Parámetros reglamentarios inválidos.' },
           403: { description: 'Requiere rol Administrador o Superadministrador.' },
+          409: { description: 'Ya existe un torneo activo con ese nombre.' },
         },
       },
     },
@@ -713,7 +877,7 @@ Registra que el cliente no concurrió al turno reservado.
         tags: ['Torneos'],
         security: [{ bearerAuth: [] }],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
-        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { nombre: { type: 'string' }, premio: { type: 'string' }, max_equipos: { type: 'integer' }, fecha_inicio: { type: 'string', format: 'date' }, fecha_fin: { type: 'string', format: 'date' } } } } } },
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { nombre: { type: 'string' }, premio: { type: 'string' }, costoInscripcion: { type: 'number' }, valorPartido: { type: 'number' }, maxEquipos: { type: 'integer' }, fechaInicio: { type: 'string', format: 'date' }, fechaFin: { type: 'string', format: 'date' }, reglamento: { type: 'string' } } } } } },
         responses: { 200: { description: 'Operación realizada.' }, 409: { description: 'No permitido en el estado actual.' } },
       },
       get: {
@@ -772,15 +936,19 @@ Eliminación controlada de un torneo.
         summary: 'Generar fixture Round-Robin automático (Administrador / Superadministrador)',
         description: `
 Genera el calendario completo todos contra todos (con fecha libre si la cantidad de equipos es impar).
+- Programa los partidos sábado y domingo de 18:00 a 23:00, sin ocupar turnos reservados.
+- Exige que cada equipo tenga confirmado el mínimo de jugadores.
 - **Inmutabilidad:** Si el torneo ya inició o tiene partidos disputados, rechaza la regeneración para preservar la integridad deportiva.
         `,
         tags: ['Torneos'],
         security: [{ bearerAuth: [] }],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: false, content: { 'application/json': { schema: { type: 'object', properties: { fechaInicio: { type: 'string', format: 'date', example: '2027-03-06', description: 'Opcional' } } } } } },
         responses: {
           200: { description: 'Fixture generado exitosamente.' },
           400: { description: 'El torneo no tiene suficientes equipos o ya está en curso.' },
           403: { description: 'Requiere rol Administrador.' },
+          409: { description: 'Hay equipos sin el mínimo de jugadores confirmados o no alcanzan los turnos libres.' },
         },
       },
     },
@@ -789,13 +957,13 @@ Genera el calendario completo todos contra todos (con fecha libre si la cantidad
         summary: 'Goleadores, tarjetas y rendimiento del torneo',
         tags: ['Torneos'],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
-        responses: { 200: { description: 'Operación realizada.' }, 409: { description: 'No permitido en el estado actual.' } },
+        responses: { 200: { description: 'Operación realizada.' }, 404: { description: 'Torneo no encontrado.' } },
       },
     },
     '/equipos/{id}/penalizacion': {
       put: {
         summary: 'Penalizar puntos a un equipo (Administrador)',
-        tags: [''],
+        tags: ['Equipos y Jugadores'],
         security: [{ bearerAuth: [] }],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
         requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { puntos: { type: 'integer' }, motivo: { type: 'string' } } } } } },
@@ -805,9 +973,9 @@ Genera el calendario completo todos contra todos (con fecha libre si la cantidad
     '/equipos/mis-estadisticas': {
       get: {
         summary: 'Estadísticas personales del jugador',
-        tags: [''],
+        tags: ['Equipos y Jugadores'],
         security: [{ bearerAuth: [] }],
-        responses: { 200: { description: 'Operación realizada.' }, 409: { description: 'No permitido en el estado actual.' } },
+        responses: { 200: { description: 'Operación realizada.' }, 401: { description: 'No autenticado.' } },
       },
     },
     '/torneos/{id}/cancelar': {
@@ -816,9 +984,12 @@ Genera el calendario completo todos contra todos (con fecha libre si la cantidad
         tags: ['Torneos'],
         security: [{ bearerAuth: [] }],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: false, content: { 'application/json': { schema: { type: 'object', properties: { motivo: { type: 'string', example: 'Mal clima prolongado' } } } } } },
         responses: {
           200: { description: 'Torneo marcado como Cancelado.' },
           403: { description: 'Requiere rol Administrador.' },
+          404: { description: 'Torneo no encontrado.' },
+          409: { description: 'Solo se cancela un torneo en curso.' },
         },
       },
     },
@@ -841,7 +1012,8 @@ Genera el calendario completo todos contra todos (con fecha libre si la cantidad
       post: {
         summary: 'Inscripción de equipo por el Capitán en un torneo',
         description: `
-Registra un equipo y asocia a todos los integrantes de su nómina.
+Registra un equipo. El capitán queda confirmado y sus compañeros reciben una invitación pendiente que deben aceptar.
+- **Solo clientes:** las cuentas de administración no inscriben equipos.
 - **Restricción de rol Árbitro:** Un usuario con rol \`Arbitro\` tiene terminantemente prohibido inscribir un equipo o figurar como jugador (HTTP 403 Forbidden).
 - **Búsqueda por DNI:** Cada jugador debe estar registrado previamente en el padrón con su DNI.
 - **RF-16 (Regla de unicidad por torneo):** Un jugador no puede integrar más de un equipo dentro del mismo certamen (HTTP 409). Sí puede participar en certámenes distintos.
@@ -859,17 +1031,17 @@ Registra un equipo y asocia a todos los integrantes de su nómina.
         },
         responses: {
           201: { description: 'Equipo inscripto y nómina persistida con éxito.' },
-          400: { description: 'Cupos insuficientes, posiciones inválidas o inscripciones cerradas.' },
-          403: { description: 'El capitán o algún jugador tiene rol Árbitro o cuenta suspendida.' },
-          404: { description: 'Torneo no encontrado o DNI de jugador no registrado en el sistema.' },
+          400: { description: 'Cupos insuficientes, posiciones inválidas, inscripciones cerradas o DNI de jugador no registrado.' },
+          403: { description: 'El capitán no es cliente o está suspendido, o un jugador es Árbitro.' },
+          404: { description: 'Torneo no encontrado.' },
           409: { description: 'El capitán o un jugador ya participa en otro equipo dentro de este mismo torneo.' },
         },
       },
     },
     '/equipos/{id}': {
       delete: {
-        summary: 'Retirar equipo antes del fixture (Administrador)',
-        tags: [''],
+        summary: 'Retirar equipo antes del fixture (su capitán o Administrador)',
+        tags: ['Equipos y Jugadores'],
         security: [{ bearerAuth: [] }],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
         responses: { 200: { description: 'Operación realizada.' }, 409: { description: 'No permitido en el estado actual.' } },
@@ -892,6 +1064,7 @@ Recupera los datos públicos de un usuario registrado a partir de su DNI.
 - Utilizado por el formulario de inscripción de torneos para confirmar nombre y existencia del jugador.
         `,
         tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
         parameters: [
           { name: 'dni', in: 'path', required: true, schema: { type: 'string' }, example: '42991442', description: 'DNI a consultar' },
         ],
@@ -909,7 +1082,8 @@ Recupera los datos públicos de un usuario registrado a partir de su DNI.
                       properties: {
                         id: { type: 'integer', example: 10 },
                         nombre: { type: 'string', example: 'Enzo Fernández' },
-                        email: { type: 'string', example: 'enzo.f@ejemplo.com' },
+                        rol: { type: 'string', example: 'Cliente' },
+                        estado_cuenta: { type: 'string', example: 'Activa' },
                         dni: { type: 'string', example: '42991442' },
                       },
                     },
@@ -963,15 +1137,138 @@ Recupera los datos públicos de un usuario registrado a partir de su DNI.
         },
         responses: {
           200: { description: 'Invitación enviada.' },
-          400: { description: 'El jugador ya pertenece al equipo o ya fue invitado.' },
+          400: { description: 'Datos inválidos o plantel completo.' },
           403: { description: 'Solo el capitán puede invitar o el invitado tiene rol Árbitro.' },
           404: { description: 'Equipo o usuario no encontrado.' },
+          409: { description: 'Ya integra o fue invitado a un equipo del torneo, el dorsal está usado o la inscripción cerró.' },
+        },
+      },
+    },
+    '/equipos/invitaciones/{id}/responder': {
+      post: {
+        summary: 'Aceptar o rechazar una invitación (jugador invitado)',
+        description: 'El id es el del equipo que invita. Al aceptar, el jugador se incorpora al plantel.',
+        tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/ResponderInvitacionDTO' } } } },
+        responses: {
+          200: { description: 'Respuesta registrada.' },
+          400: { description: 'La respuesta debe ser ACEPTADA o RECHAZADA.' },
+          404: { description: 'Invitación no encontrada.' },
+          409: { description: 'Ya fue respondida, las inscripciones cerraron o participa en otro equipo.' },
+        },
+      },
+      put: {
+        summary: 'Alias de responder invitación',
+        description: 'Usar POST.',
+        deprecated: true,
+        tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/ResponderInvitacionDTO' } } } },
+        responses: {
+          200: { description: 'Operación realizada.' },
+          401: { description: 'No autenticado.' },
+        },
+      },
+      patch: {
+        summary: 'Alias de responder invitación',
+        description: 'Usar POST.',
+        deprecated: true,
+        tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/ResponderInvitacionDTO' } } } },
+        responses: {
+          200: { description: 'Operación realizada.' },
+          401: { description: 'No autenticado.' },
+        },
+      },
+    },
+    '/equipos/{id}/jugadores/{jugadorId}': {
+      delete: {
+        summary: 'Quitar un jugador o anular su invitación (capitán)',
+        tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }, { name: 'jugadorId', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: {
+          200: { description: 'Jugador quitado.' },
+          400: { description: 'El capitán no puede quitarse.' },
+          403: { description: 'Solo el capitán.' },
+          404: { description: 'Equipo o jugador no encontrado.' },
+          409: { description: 'El plantel ya está cerrado.' },
+        },
+      },
+    },
+    '/equipos/mis-partidos': {
+      get: {
+        summary: 'Partidos de los equipos del usuario',
+        tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
+        responses: {
+          200: { description: 'Próximos partidos y resultados.' },
+          401: { description: 'No autenticado.' },
+        },
+      },
+    },
+    '/equipos/invitaciones': {
+      get: {
+        summary: 'Alias de mis-invitaciones',
+        description: 'Usar GET /equipos/mis-invitaciones.',
+        deprecated: true,
+        tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
+        responses: {
+          200: { description: 'Operación realizada.' },
+          401: { description: 'No autenticado.' },
+        },
+      },
+    },
+    '/equipos/historial': {
+      get: {
+        summary: 'Alias de mis-equipos',
+        description: 'Usar GET /equipos/mis-equipos.',
+        deprecated: true,
+        tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
+        responses: {
+          200: { description: 'Operación realizada.' },
+          401: { description: 'No autenticado.' },
+        },
+      },
+    },
+    '/equipos/inscribir': {
+      post: {
+        summary: 'Alias de inscripción de equipo',
+        description: 'Usar POST /equipos.',
+        deprecated: true,
+        tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
+        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/InscribirEquipoDTO' } } } },
+        responses: {
+          200: { description: 'Operación realizada.' },
+          401: { description: 'No autenticado.' },
         },
       },
     },
     '/equipos/{id}/responder-invitacion': {
+      post: {
+        summary: 'Alias de responder invitación',
+        description: 'Usar POST /equipos/invitaciones/{id}/responder.',
+        deprecated: true,
+        tags: ['Equipos y Jugadores'],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/ResponderInvitacionDTO' } } } },
+        responses: {
+          200: { description: 'Operación realizada.' },
+          401: { description: 'No autenticado.' },
+        },
+      },
       put: {
-        summary: 'Aceptar o rechazar invitación a un equipo (Jugador invitado)',
+        deprecated: true,
+        summary: 'Alias: aceptar o rechazar invitación a un equipo (Jugador invitado)',
         description: 'Al aceptar, el jugador queda incorporado formalmente al plantel y se refleja en su historial deportivo.',
         tags: ['Equipos y Jugadores'],
         security: [{ bearerAuth: [] }],
@@ -986,8 +1283,8 @@ Recupera los datos públicos de un usuario registrado a partir de su DNI.
         },
         responses: {
           200: { description: 'Respuesta registrada exitosamente.' },
-          403: { description: 'No tiene una invitación pendiente para este equipo.' },
-          404: { description: 'Equipo no encontrado.' },
+          403: { description: 'Un árbitro o una cuenta suspendida no puede sumarse.' },
+          404: { description: 'Invitación no encontrada.' },
         },
       },
     },
@@ -1038,7 +1335,9 @@ Recupera los datos públicos de un usuario registrado a partir de su DNI.
       put: {
         summary: 'Registrar resultado oficial y cerrar acta de partido (Árbitro / Administrador)',
         description: `
-Carga los goles del equipo local y visitante.
+Carga el marcador, los goleadores y las tarjetas. Disponible una hora después del inicio.
+- **Tenis y pádel:** se cargan sets, con resultado 2-0 o 2-1, sin empates ni goleadores.
+- Con todos los partidos disputados, el torneo finaliza automáticamente.
 - Marca el partido en estado **DISPUTADO**.
 - Recalcula de forma automática y atómica la tabla de posiciones del torneo (partidos jugados, ganados, empatados, perdidos, goles y puntos).
         `,
@@ -1058,6 +1357,7 @@ Carga los goles del equipo local y visitante.
           400: { description: 'Marcador inválido.' },
           403: { description: 'Solo el árbitro asignado o un Administrador pueden cargar el resultado.' },
           404: { description: 'Partido no encontrado.' },
+          409: { description: 'El partido no terminó, está cerrado, suspendido o el torneo fue cancelado.' },
         },
       },
     },
@@ -1079,12 +1379,13 @@ Carga los goles del equipo local y visitante.
           200: { description: 'Árbitro asignado correctamente.' },
           400: { description: 'El usuario especificado no posee rol Árbitro.' },
           403: { description: 'Requiere rol Administrador.' },
+          409: { description: 'El árbitro ya tiene un partido en ese horario o el partido está cerrado.' },
         },
       },
     },
     '/partidos/{id}/estado': {
       put: {
-        summary: 'Modificar estado de un partido (Administrador / Superadministrador)',
+        summary: 'Suspender o reactivar un partido (Administrador / Superadministrador)',
         tags: ['Partidos y Planilla Arbitral'],
         security: [{ bearerAuth: [] }],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
@@ -1099,6 +1400,7 @@ Carga los goles del equipo local y visitante.
         responses: {
           200: { description: 'Estado actualizado.' },
           403: { description: 'Requiere rol Administrador.' },
+          409: { description: 'El cambio no está permitido en el estado actual.' },
         },
       },
     },
@@ -1119,8 +1421,9 @@ Carga los goles del equipo local y visitante.
         },
         responses: {
           200: { description: 'Partido reprogramado exitosamente.' },
-          400: { description: 'Conflicto de horario en la cancha seleccionada.' },
+          400: { description: 'Fecha, horario o cancha no válidos. Debe ser sábado o domingo.' },
           403: { description: 'Requiere rol Administrador.' },
+          409: { description: 'Conflicto de horario de la cancha, el árbitro o un equipo.' },
         },
       },
     },
@@ -1128,6 +1431,31 @@ Carga los goles del equipo local y visitante.
     // ==========================================
     // 7. GESTIÓN DE AUTORIDADES & PERSONAL OFICIAL
     // ==========================================
+    '/admin/clientes': {
+      get: {
+        summary: 'Listar clientes con sus faltas y estado (Administrador)',
+        tags: ['Administración y Autoridades'],
+        security: [{ bearerAuth: [] }],
+        responses: {
+          200: { description: 'Listado de clientes.' },
+          403: { description: 'Requiere rol Administrador.' },
+        },
+      },
+    },
+    '/admin/clientes/{id}/levantar-suspension': {
+      put: {
+        summary: 'Levantar la suspensión de un cliente (Administrador)',
+        tags: ['Administración y Autoridades'],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: {
+          200: { description: 'Suspensión levantada y faltas en cero.' },
+          403: { description: 'Requiere rol Administrador.' },
+          404: { description: 'Usuario no encontrado.' },
+          409: { description: 'La cuenta no está suspendida.' },
+        },
+      },
+    },
     '/admin/administradores': {
       get: {
         summary: 'Listar autoridades y personal oficial del complejo (Administrador / Superadministrador)',
@@ -1186,6 +1514,7 @@ Crea un usuario con rol **Administrador** o **Árbitro** de forma directa e inme
           400: { description: 'No se puede modificar la jerarquía del Superadministrador.' },
           403: { description: 'Acceso denegado: solo el Superadministrador puede promover roles.' },
           404: { description: 'No existe usuario registrado con ese correo.' },
+          409: { description: 'Ya tiene el rol, no verificó su correo o integra un equipo activo.' },
         },
       },
     },
@@ -1198,8 +1527,8 @@ Crea un usuario con rol **Administrador** o **Árbitro** de forma directa e inme
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
         responses: {
           200: { description: 'Privilegios revocados exitosamente (usuario descendido a Cliente).' },
-          400: { description: 'No es posible revocar privilegios del Superadministrador.' },
-          403: { description: 'Acceso denegado: solo el Superadministrador puede revocar privilegios.' },
+          400: { description: 'No se pueden revocar los privilegios propios.' },
+          403: { description: 'Solo el Superadministrador revoca, y su cuenta no puede degradarse.' },
           404: { description: 'Usuario no encontrado.' },
         },
       },
@@ -1246,9 +1575,23 @@ Crea un usuario con rol **Administrador** o **Árbitro** de forma directa e inme
     // ==========================================
     // 9. LISTA DE ESPERA
     // ==========================================
+    '/sanciones/{id}': {
+      delete: {
+        summary: 'Anular una tarjeta o sanción (Administrador)',
+        tags: ['Sanciones Disciplinarias'],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: {
+          200: { description: 'Sanción anulada.' },
+          403: { description: 'Requiere rol Administrador.' },
+          404: { description: 'Sanción no encontrada.' },
+          409: { description: 'Las suspensiones y penalizaciones se gestionan por su propia función.' },
+        },
+      },
+    },
     '/lista-espera': {
       post: {
-        summary: 'Inscribirse en lista de espera para turnos agotados (Cliente / Cualquier rol)',
+        summary: 'Inscribirse en lista de espera para turnos agotados (Cliente / Administrador)',
         description: 'Permite al usuario anotarse en espera para ser notificado si se libera un turno de cancha en fecha y hora deseadas.',
         tags: ['Lista de Espera'],
         security: [{ bearerAuth: [] }],
@@ -1262,7 +1605,9 @@ Crea un usuario con rol **Administrador** o **Árbitro** de forma directa e inme
         },
         responses: {
           201: { description: 'Inscripto en lista de espera exitosamente.' },
-          400: { description: 'El usuario ya se encuentra en espera para ese horario.' },
+          400: { description: 'El usuario ya se encuentra en espera para ese horario, o el horario ya pasó.' },
+          403: { description: 'Cuenta suspendida o rol sin acceso.' },
+          409: { description: 'El turno no está ocupado por otra reserva.' },
         },
       },
     },
@@ -1348,7 +1693,9 @@ Crea un usuario con rol **Administrador** o **Árbitro** de forma directa e inme
                       properties: {
                         reservasHoy: { type: 'integer', example: 14 },
                         ingresosSenas: { type: 'number', example: 75000 },
+                        saldosCobrados: { type: 'number', example: 120000 },
                         volumenTotal: { type: 'number', example: 250000 },
+                        ingresosInscripciones: { type: 'number', example: 140000 },
                         torneosActivos: { type: 'integer', example: 2 },
                         inasistenciasTotales: { type: 'integer', example: 1 },
                         tasaOcupacionHoy: { type: 'string', example: '68%' },

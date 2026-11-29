@@ -13,17 +13,17 @@ Este documento resume las correcciones técnicas, mejoras de integridad y sincro
   * Cláusulas `ON DELETE CASCADE ON UPDATE CASCADE` para equipos y `ON DELETE SET NULL` para canchas/árbitros.
   * Se agregó la columna `dni` a la tabla `usuario`.
 * **Triggers y Procedimientos Automatizados:**
-  * `trg_actualizar_posiciones_after_update` y `_insert`: Recalculan automáticamente la tabla `posicion` (`sp_actualizar_tabla_posiciones`) ante cada resultado o cambio de marcador.
+  * `trg_actualizar_posiciones_after_update` y `_insert`: Recalculan automáticamente la tabla de posiciones, guardada en `equipo` (`sp_actualizar_tabla_posiciones`), ante cada resultado o cambio de marcador.
   * `trg_validar_jugador_unico_torneo`: Bloquea con error `SQLSTATE '45000'` si un jugador intenta formar parte de más de un equipo en el mismo torneo (Regla **RF-16**).
   * `trg_validar_rivales_distintos_insert` y `_update`: Garantizan que un equipo no juegue contra sí mismo.
-* **Población con Datos Reales (`seeds.sql`):** 12 usuarios con contraseñas encriptadas (bcrypt), 8 canchas, 3 torneos oficiales, 4 equipos con sus jugadores asignados y 10 partidos programados en fines de semana.
+* **Población con Datos Reales (`seeds.sql`):** 14 usuarios con contraseñas encriptadas (bcrypt), 8 canchas, 3 torneos oficiales, 4 equipos con sus jugadores asignados y 10 partidos programados en fines de semana.
 
 ---
 
 ## 2. ⚙️ Backend API REST (`Backend-ComplejoUB`)
 
 * **Disponibilidad de Canchas:** En `canchas.service.ts`, se excluyeron los partidos de descanso (`fk_equipo_visitante_id IS NULL`) del cálculo de horarios ocupados.
-* **Generador de Fixture Round-Robin:** En `torneos.service.ts`, se programaron las fechas los días sábados desde las 18:00 hs, paralelizando canchas disponibles y asignando `canchaId: null` en fechas libres.
+* **Generador de Fixture Round-Robin:** En `torneos.service.ts`, se programaron las fechas los sábados de 18:00 a 23:00 hs y, si no alcanza, los domingos, paralelizando canchas disponibles y asignando `canchaId: null` en fechas libres.
 * **Gestión de Partidos:** Se añadió el endpoint `PUT /partidos/:id/reprogramar` y filtros por `numeroFecha` en `partidos.service.ts` y sus rutas.
 
 ---
@@ -47,5 +47,5 @@ Este documento resume las correcciones técnicas, mejoras de integridad y sincro
 ## 4. ✅ Estado de Verificación
 
 * **Base de Datos Local:** Triggers y constraints validados en vivo en el motor MySQL 8.0.
-* **Pruebas Backend:** `npm test` superado con **6/6 pruebas aprobadas** (seña 30%, reintegros, inasistencias, Round-Robin, desempate).
-* **Compilación Frontend:** `npm run build` completado exitosamente con **0 errores de TypeScript y linting**.
+* **Pruebas Backend:** `npm test` superado con **40/40 pruebas unitarias** y `npm run test:integracion` con **23/23 pruebas** de la API contra MySQL.
+* **Compilación Frontend:** `npm run build` completado exitosamente con **0 errores de TypeScript**.
