@@ -53,8 +53,17 @@ export class ReservasController {
     try {
       const reservaId = validarId(req.params.id, 'identificador de reserva');
       const adminId = req.user!.id;
-      const result = await reservasService.confirmarAsistencia(reservaId, adminId);
+      const result = await reservasService.confirmarAsistencia(reservaId, adminId, req.body?.saldoCobrado === true);
       res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async registrarSaldo(req: Request, res: Response, next: NextFunction) {
+    try {
+      const reservaId = validarId(req.params.id, 'identificador de reserva');
+      res.status(200).json({ success: true, data: await reservasService.registrarSaldo(reservaId, req.user!.id) });
     } catch (error) {
       next(error);
     }

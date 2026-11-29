@@ -7,6 +7,7 @@ import {
   HORAS_ANTICIPACION_CANCELACION_REINTEGRO,
   MAX_DIAS_ANTICIPACION_RESERVA,
   MAX_INASISTENCIAS_PERMITIDAS,
+  MAX_RESERVAS_POR_DIA,
   MINUTOS_PRIORIDAD_LISTA_ESPERA,
   PORCENTAJE_SENA_RESERVA,
 } from "../../config/constants.js";
@@ -218,6 +219,24 @@ export class ReservasService {
               "El turno seleccionado ya no se encuentra disponible. Puedes anotarte en la lista de espera.",
               409,
             );
+          }
+
+          // Límites por cliente: un turno por horario y un máximo por día
+          if (uRows[0]?.rol === "Cliente") {
+            const [delDia]: any = await connection.query(
+              `SELECT hora FROM reserva WHERE fk_usuario_id = ? AND fecha = ?
+                 AND estado IN ('CONFIRMADA', 'FINALIZADA', 'INASISTENCIA')`,
+              [userId, cleanDateStr],
+            );
+            if (delDia.some((r: any) => r.hora === cleanTimeStr)) {
+              throw new AppError("Ya tenés otra reserva en ese mismo día y horario", 409);
+            }
+            if (delDia.length >= MAX_RESERVAS_POR_DIA) {
+              throw new AppError(
+                `Podés reservar hasta ${MAX_RESERVAS_POR_DIA} turnos por día`,
+                409,
+              );
+            }
           }
 
           // 5. Prioridad temporal de la lista de espera (RF-24)
@@ -437,8 +456,10 @@ export class ReservasService {
         if (!rows.length) throw new AppError("Reserva no encontrada", 404);
         reserva = rows[0];
         terminos = evaluar(reserva);
-        const { diffHours, aplicaDevolucion } = terminos;
         const porAdmin = reserva.fk_usuario_id !== userId;
+        // Si cancela el complejo, la seña se devuelve siempre.
+        if (porAdmin) terminos.aplicaDevolucion = true;
+        const { diffHours, aplicaDevolucion } = terminos;
 
         await conn.query(
           "UPDATE reserva SET estado = 'CANCELADA', devolucion_sena = ?, notas_cancelacion = ? WHERE id = ?",
@@ -527,7 +548,9 @@ export class ReservasService {
       aplicaDevolucion,
       horasAnticipacion: Math.round(diffHours),
       montoSenaDevuelto: aplicaDevolucion ? Number(reserva.monto_sena) : 0,
-      mensaje: aplicaDevolucion
+      mensaje: reserva.fk_usuario_id !== userId
+        ? `Reserva cancelada. Se notificó al cliente la devolución de su seña ($${Number(reserva.monto_sena).toLocaleString("es-AR")}).`
+        : aplicaDevolucion
         ? "Reserva cancelada con éxito. Aplica devolución del 100% de la seña por anticipación > 24hs."
         : "Reserva cancelada con éxito. No aplica devolución de seña (menos de 24hs de anticipación).",
     };
@@ -655,7 +678,7 @@ export class ReservasService {
     });
   }
 
-  async confirmarAsistencia(reservaId: number, adminId: number) {
+  async confirmarAsistencia(reservaId: number, adminId: number, saldoCobrado = false) {
     const validar = (reserva: any) => {
       if (reserva.estado !== "CONFIRMADA") {
         throw new AppError("Esta reserva ya fue procesada o cancelada.", 409);
@@ -679,8 +702,8 @@ export class ReservasService {
         validar(reserva);
 
         await conn.query(
-          "UPDATE reserva SET estado = 'FINALIZADA', asistencia_confirmada = true WHERE id = ?",
-          [reservaId],
+          "UPDATE reserva SET estado = 'FINALIZADA', asistencia_confirmada = true, saldo_abonado = ? WHERE id = ?",
+          [saldoCobrado, reservaId],
         );
         // Una suspensión vigente se cumple completa: no se altera su conteo.
         await conn.query(
@@ -693,6 +716,7 @@ export class ReservasService {
         );
         await auditar(conn, adminId, "CONFIRMAR_ASISTENCIA", "reserva", reservaId, {
           usuarioId: reserva.fk_usuario_id,
+          saldoCobrado,
         });
 
         return {
@@ -735,6 +759,23 @@ export class ReservasService {
         inasistencias: 0,
       };
     }
+  }
+
+  /** Registra el cobro en el complejo del 70% restante de un turno ya asistido. */
+  async registrarSaldo(reservaId: number, adminId: number) {
+    return enTransaccion(async (conn) => {
+      const [rows]: any = await conn.query("SELECT * FROM reserva WHERE id = ? FOR UPDATE", [reservaId]);
+      if (!rows.length) throw new AppError("Reserva no encontrada", 404);
+      const r = rows[0];
+      if (r.estado !== "FINALIZADA") {
+        throw new AppError("El saldo se registra cuando se confirmó la asistencia", 409);
+      }
+      if (r.saldo_abonado) throw new AppError("El saldo ya estaba registrado", 409);
+      const saldo = Number(r.monto_total) - Number(r.monto_sena);
+      await conn.query("UPDATE reserva SET saldo_abonado = true WHERE id = ?", [reservaId]);
+      await auditar(conn, adminId, "COBRAR_SALDO", "reserva", reservaId, { saldo });
+      return { reservaId, saldo, saldoAbonado: true };
+    });
   }
 
   async getMisReservas(userId: number) {

@@ -109,7 +109,7 @@ export class ListaEsperaService {
         `SELECT l.*, c.nombre as cancha_nombre, c.deporte, c.precio_hora,
                 (l.estado = 'NOTIFICADO' AND l.notificado_at > DATE_SUB(NOW(), INTERVAL ${MINUTOS_PRIORIDAD_LISTA_ESPERA} MINUTE)) AS prioridad_vigente,
                 (SELECT COUNT(*) FROM lista_espera o WHERE o.fk_cancha_id = l.fk_cancha_id AND o.fecha = l.fecha
-                   AND o.hora = l.hora AND o.estado = 'PENDIENTE' AND o.id <= l.id) AS posicion
+                   AND o.hora = l.hora AND o.estado = 'PENDIENTE' AND o.id < l.id) + 1 AS posicion
          FROM lista_espera l
          JOIN cancha c ON l.fk_cancha_id = c.id
          WHERE l.fk_usuario_id = ? AND l.estado IN ('PENDIENTE', 'NOTIFICADO')

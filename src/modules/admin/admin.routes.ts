@@ -9,6 +9,8 @@ const router = Router();
 router.use(authMiddleware);
 router.use(requireRole('Superadministrador', 'Administrador'));
 
+router.get('/clientes', (req, res, next) => adminController.getClientes(req, res, next));
+router.put('/clientes/:id/levantar-suspension', (req, res, next) => adminController.levantarSuspension(req, res, next));
 router.get('/administradores', (req, res, next) => adminController.getAdministradores(req, res, next));
 router.post('/promover', requireRole('Superadministrador'), (req, res, next) => adminController.promoverUsuario(req, res, next));
 router.post('/crear-admin', requireRole('Superadministrador'), (req, res, next) => adminController.crearAdministrador(req, res, next));

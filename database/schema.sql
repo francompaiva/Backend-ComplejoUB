@@ -83,6 +83,7 @@ CREATE TABLE reserva (
   monto_total DECIMAL(10,2) NOT NULL,
   monto_sena DECIMAL(10,2) NOT NULL,
   sena_abonada BOOLEAN NOT NULL DEFAULT false,
+  saldo_abonado BOOLEAN NOT NULL DEFAULT false, -- 70% cobrado en el complejo
   estado VARCHAR(20) NOT NULL DEFAULT 'CONFIRMADA',
   devolucion_sena BOOLEAN NULL,
   asistencia_confirmada BOOLEAN NULL,

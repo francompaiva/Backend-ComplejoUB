@@ -15,4 +15,6 @@ router.post('/', requireRole('Arbitro', 'Administrador'), (req, res, next) =>
   sancionesController.create(req, res, next)
 );
 
+router.delete('/:id', requireRole('Administrador'), (req, res, next) => sancionesController.anular(req, res, next));
+
 export default router;

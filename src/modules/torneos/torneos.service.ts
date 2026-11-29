@@ -21,8 +21,8 @@ const LIMITES_PLANTEL: Record<string, { min: number; max: number }> = {
   "Futbol 5": { min: 5, max: 10 },
   "Futbol 8": { min: 8, max: 14 },
   "Futbol 11": { min: 11, max: 18 },
-  Padel: { min: 2, max: 4 },
-  Tenis: { min: 1, max: 4 },
+  Padel: { min: 2, max: 2 },
+  Tenis: { min: 1, max: 2 },
 };
 
 const sinAcentos = (s: string) =>
@@ -34,6 +34,14 @@ function validarTextoOpcional(valor: unknown, max: number, campo: string): strin
     throw new AppError(`${campo} admite hasta ${max} caracteres`, 400);
   }
   return valor.trim() || null;
+}
+
+async function exigirNombreLibre(db: any, nombre: string, idPropio = 0) {
+  const [rows]: any = await db.query(
+    "SELECT id FROM torneo WHERE nombre = ? AND estado IN ('INSCRIPCION_ABIERTA', 'EN_CURSO') AND id <> ? LIMIT 1",
+    [nombre, idPropio],
+  );
+  if (rows.length > 0) throw new AppError("Ya existe un torneo activo con ese nombre", 409);
 }
 
 /** Valida los datos de un torneo, tanto al crearlo como al modificarlo. */
@@ -168,7 +176,9 @@ export class TorneosService {
       !Number.isInteger(maxJugadores) ||
       minJugadores < 1 ||
       maxJugadores < minJugadores ||
-      maxJugadores > 40
+      maxJugadores > 40 ||
+      (deporteNorm === "Padel" && (minJugadores !== 2 || maxJugadores !== 2)) ||
+      (deporteNorm === "Tenis" && maxJugadores > 2)
     ) {
       throw new AppError("Los límites de jugadores por equipo no son válidos", 400);
     }
@@ -187,6 +197,7 @@ export class TorneosService {
 
     if (isDbConnected()) {
       const pool = getPool()!;
+      await exigirNombreLibre(pool, v.nombre);
       const [result]: any = await pool.query(
         `INSERT INTO torneo (nombre, deporte, costo_inscripcion, valor_partido, max_equipos, min_jugadores_equipo, max_jugadores_equipo, fecha_inicio, fecha_fin, estado, reglamento, premio)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'INSCRIPCION_ABIERTA', ?, ?)`,
@@ -281,6 +292,7 @@ export class TorneosService {
           409,
         );
       }
+      await exigirNombreLibre(conn, v.nombre, id);
       const premio =
         data.premio === undefined ? t.premio : validarTextoOpcional(data.premio, 255, "El premio");
       const reglamento =
@@ -647,13 +659,27 @@ export class TorneosService {
           "UPDATE torneo SET estado = 'EN_CURSO', fecha_fin = GREATEST(COALESCE(fecha_fin, ?), ?) WHERE id = ?",
           [ultimaFecha, ultimaFecha, torneoId],
         );
-        await notificar(
-          conn,
-          await jugadoresDeEquipos(conn, equipos.map((e) => e.id)),
-          "Fixture Publicado",
-          `Ya está disponible el fixture de ${torneo.nombre}. La primera fecha se juega el fin de semana del ${formatoFecha(baseDate)}.`,
-          "TorneoFixture",
+        // Las invitaciones sin responder caducan al cerrarse el plantel.
+        await conn.query(
+          "DELETE FROM equipo_jugador WHERE fk_equipo_id IN (?) AND estado_invitacion <> 'ACEPTADA'",
+          [equipos.map((e) => e.id)],
         );
+        // Cada equipo recibe el detalle de su primer partido.
+        for (const eq of equipos) {
+          const primero = fixtureGenerated.find(
+            (f) => f.visitanteId !== null && (f.localId === eq.id || f.visitanteId === eq.id),
+          );
+          const rival = equipos.find(
+            (e) => e.id === (primero?.localId === eq.id ? primero?.visitanteId : primero?.localId),
+          );
+          await notificar(
+            conn,
+            await jugadoresDeEquipos(conn, [eq.id]),
+            "Fixture Publicado",
+            `Ya está el fixture de ${torneo.nombre}. Primer partido de ${eq.nombre}: ${primero && rival ? `vs ${rival.nombre}, ${formatoFecha(primero.fecha)} a las ${primero.hora.slice(0, 5)} hs` : "a confirmar"}. Consultá todos en Mis Partidos.`,
+            "TorneoFixture",
+          );
+        }
         await conn.query(
           'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "GENERAR_FIXTURE", "torneo", ?, ?)',
           [
@@ -978,8 +1004,13 @@ export class TorneosService {
     if (torneo.estado === "CANCELADO") {
       throw new AppError("El torneo ya se encuentra cancelado", 400);
     }
-    if (torneo.estado === "FINALIZADO") {
-      throw new AppError("No se puede cancelar un torneo finalizado", 409);
+    if (torneo.estado !== "EN_CURSO" && isDbConnected()) {
+      throw new AppError(
+        torneo.estado === "FINALIZADO"
+          ? "No se puede cancelar un torneo finalizado"
+          : "El torneo todavía no tiene fixture: podés eliminarlo",
+        409,
+      );
     }
 
     if (isDbConnected()) {

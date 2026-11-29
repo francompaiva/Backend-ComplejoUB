@@ -10,7 +10,12 @@ router.post('/verificar-codigo', (req, res, next) => authController.verificarCod
 router.post('/reenviar-codigo', (req, res, next) => authController.reenviarCodigo(req, res, next));
 router.post('/login', (req, res, next) => authController.login(req, res, next));
 
+router.post('/recuperar', (req, res, next) => authController.solicitarRecuperacion(req, res, next));
+router.post('/restablecer', (req, res, next) => authController.restablecerContrasena(req, res, next));
+
 // Rutas protegidas
+router.put('/contrasena', authMiddleware, (req, res, next) => authController.cambiarContrasena(req, res, next));
+router.put('/perfil', authMiddleware, (req, res, next) => authController.actualizarPerfil(req, res, next));
 router.get('/me', authMiddleware, (req, res, next) => authController.getMe(req, res, next));
 router.put('/dni', authMiddleware, (req, res, next) => authController.actualizarDni(req, res, next));
 

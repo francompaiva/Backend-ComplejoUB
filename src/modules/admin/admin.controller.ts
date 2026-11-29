@@ -45,6 +45,23 @@ export class AdminController {
       next(error);
     }
   }
+
+  async getClientes(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.status(200).json({ success: true, data: await adminService.getClientes() });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async levantarSuspension(req: Request, res: Response, next: NextFunction) {
+    try {
+      const id = validarId(req.params.id, 'usuario');
+      res.status(200).json({ success: true, data: await adminService.levantarSuspension(id, req.user!.id) });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const adminController = new AdminController();

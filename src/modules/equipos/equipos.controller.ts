@@ -94,7 +94,25 @@ export class EquiposController {
   async retirar(req: Request, res: Response, next: NextFunction) {
     try {
       const id = validarId(req.params.id, 'identificador de equipo');
-      res.status(200).json({ success: true, data: await equiposService.retirar(id, req.user!.id) });
+      res.status(200).json({ success: true, data: await equiposService.retirar(id, req.user!.id, req.user!.rol) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async quitarJugador(req: Request, res: Response, next: NextFunction) {
+    try {
+      const id = validarId(req.params.id, 'identificador de equipo');
+      const jugadorId = validarId(req.params.jugadorId, 'jugador');
+      res.status(200).json({ success: true, data: await equiposService.quitarJugador(id, req.user!.id, jugadorId) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getMisPartidos(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.status(200).json({ success: true, data: await equiposService.getMisPartidos(req.user!.id) });
     } catch (error) {
       next(error);
     }

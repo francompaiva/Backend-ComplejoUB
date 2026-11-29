@@ -21,6 +21,10 @@ export class EmailService {
   }
 
   private async initTransporter() {
+    if (ENV.BREVO.API_KEY) {
+      console.log('[EmailService] Envío de correos por API (Brevo).');
+      return;
+    }
     if (ENV.SMTP && ENV.SMTP.USER && ENV.SMTP.PASSWORD) {
       const isGmail = (ENV.SMTP.HOST && ENV.SMTP.HOST.toLowerCase().includes('gmail')) ||
                       (ENV.SMTP.USER && ENV.SMTP.USER.toLowerCase().includes('gmail'));
@@ -97,12 +101,43 @@ export class EmailService {
     }
   }
 
+  /** Envía por la API HTTPS de Brevo. */
+  private async enviarPorApi(email: string, asunto: string, html: string): Promise<SendEmailResult> {
+    try {
+      const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: { 'api-key': ENV.BREVO.API_KEY, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          sender: { name: ENV.SMTP.FROM_NAME, email: ENV.BREVO.SENDER_EMAIL },
+          to: [{ email }],
+          subject: asunto,
+          htmlContent: html,
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      return { success: true, delivered: true, isSandbox: false, message: 'Correo enviado a tu casilla.' };
+    } catch (err: any) {
+      console.error(`[EmailService] Error al enviar por API: ${err.message}`);
+      return { success: false, delivered: false, isSandbox: false, message: 'No se pudo enviar el correo.', error: err.message };
+    }
+  }
+
+  async enviarCodigoRecuperacion(email: string, nombre: string, codigo: string): Promise<SendEmailResult> {
+    return this.enviarCodigo(email, nombre, codigo, 'Tu código para restablecer la contraseña es:', `Restablecer contraseña UB: ${codigo}`);
+  }
+
   async enviarCodigoVerificacion(email: string, nombre: string, codigo: string): Promise<SendEmailResult> {
+    return this.enviarCodigo(email, nombre, codigo, 'Tu código de verificación para activar tu cuenta es:', `Tu código de verificación UB: ${codigo}`);
+  }
+
+  private async enviarCodigo(email: string, nombreUsuario: string, codigo: string, texto: string, asunto: string): Promise<SendEmailResult> {
+    const nombre = nombreUsuario.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
     const htmlContent = `
       <div style="font-family: Arial, sans-serif; background-color: #1e281d; color: #ffffff; padding: 30px; border-radius: 12px; max-width: 500px; margin: auto;">
         <h2 style="color: #65c556; text-align: center; margin-bottom: 20px;">Complejo Deportivo UB</h2>
         <p style="font-size: 15px;">Hola <strong>${nombre}</strong>,</p>
-        <p style="font-size: 14px; color: #d1d5db;">Tu código de verificación para activar tu cuenta es:</p>
+        <p style="font-size: 14px; color: #d1d5db;">${texto}</p>
         <div style="background-color: #293827; border: 2px solid #65c556; border-radius: 10px; text-align: center; padding: 18px; margin: 25px 0;">
           <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #65c556;">${codigo}</span>
         </div>
@@ -123,7 +158,9 @@ export class EmailService {
       }
     }
 
-    // Siempre imprimir en consola para evaluación docente y auditoría
+    if (ENV.BREVO.API_KEY) return this.enviarPorApi(email, asunto, htmlContent);
+
+    // Sin envío por API, el código queda en los registros del servidor para poder activar cuentas.
     console.log('\n======================================================');
     console.log(`📧 [EMAIL OTP] Destinatario: ${email}`);
     console.log(`🔑 CÓDIGO DE ACTIVACIÓN: ${codigo}`);
@@ -152,7 +189,7 @@ export class EmailService {
       const sendPromise = this.transporter.sendMail({
         from: sender,
         to: email,
-        subject: `Tu código de verificación UB: ${codigo}`,
+        subject: asunto,
         html: htmlContent,
       });
 

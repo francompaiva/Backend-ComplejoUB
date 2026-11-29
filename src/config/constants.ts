@@ -23,3 +23,6 @@ export const MAX_DIAS_ANTICIPACION_RESERVA = 90;
 
 // Minutos de prioridad que tiene el primero de la lista de espera cuando se libera un turno (RF-24)
 export const MINUTOS_PRIORIDAD_LISTA_ESPERA = 30;
+
+// Máximo de turnos que un cliente puede reservar para un mismo día
+export const MAX_RESERVAS_POR_DIA = 3;

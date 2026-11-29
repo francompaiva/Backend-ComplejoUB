@@ -14,6 +14,7 @@ router.get('/mis-equipos', authMiddleware, (req, res, next) => equiposController
 router.get('/historial', authMiddleware, (req, res, next) => equiposController.getMisEquipos(req, res, next));
 
 // Consultas de equipos (públicas o autenticadas)
+router.get('/mis-partidos', authMiddleware, (req, res, next) => equiposController.getMisPartidos(req, res, next));
 router.get('/mis-estadisticas', authMiddleware, (req, res, next) => equiposController.getMisEstadisticas(req, res, next));
 router.get('/buscar-jugador/:dni', authMiddleware, (req, res, next) => equiposController.buscarJugadorPorDni(req, res, next));
 router.get('/', optionalAuth, (req, res, next) => equiposController.getAll(req, res, next));
@@ -28,7 +29,10 @@ router.post('/inscribir', (req, res, next) => equiposController.inscribir(req, r
 
 // Penalización y retiro de equipos por la administración (RF-05 / RF-20)
 router.put('/:id/penalizacion', requireRole('Administrador'), (req, res, next) => equiposController.penalizar(req, res, next));
-router.delete('/:id', requireRole('Administrador'), (req, res, next) => equiposController.retirar(req, res, next));
+router.delete('/:id', (req, res, next) => equiposController.retirar(req, res, next));
+
+// Quitar un jugador o anular su invitación (capitán)
+router.delete('/:id/jugadores/:jugadorId', (req, res, next) => equiposController.quitarJugador(req, res, next));
 
 // Enviar invitación a un jugador (RF-14)
 router.post('/:id/invitar', (req, res, next) => equiposController.invitar(req, res, next));

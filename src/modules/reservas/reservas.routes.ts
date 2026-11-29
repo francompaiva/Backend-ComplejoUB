@@ -29,4 +29,8 @@ router.put('/:id/asistencia', requireRole('Administrador'), (req, res, next) =>
   reservasController.confirmarAsistencia(req, res, next)
 );
 
+router.put('/:id/saldo', requireRole('Administrador'), (req, res, next) =>
+  reservasController.registrarSaldo(req, res, next)
+);
+
 export default router;

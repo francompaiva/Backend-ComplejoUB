@@ -6,7 +6,7 @@ import {
   PORCENTAJE_SENA_RESERVA,
 } from "../../config/constants.js";
 import { enTransaccion } from "../../utils/transaccion.js";
-import { auditar } from "../../utils/notificar.js";
+import { auditar, notificar } from "../../utils/notificar.js";
 import { diaSemana, hoyArgentina, validarFecha } from "../../utils/fechas.js";
 
 const DEPORTES = ["Futbol 5", "Futbol 8", "Futbol 11", "Tenis", "Padel"];
@@ -253,6 +253,7 @@ export class CanchasService {
 
     if (isDbConnected()) {
       const pool = getPool()!;
+      await this.exigirNombreLibre(pool, nombre);
       const [res]: any = await pool.query(
         "INSERT INTO cancha (nombre, deporte, superficie, techada, iluminacion, precio_hora, activa) VALUES (?, ?, ?, ?, ?, ?, true)",
         [
@@ -337,6 +338,8 @@ export class CanchasService {
         await this.exigirSinActividadFutura(pool, id, "cambiar el deporte de");
       }
 
+      if (colMap.nombre) await this.exigirNombreLibre(pool, colMap.nombre, id);
+
       for (const [col, val] of Object.entries(colMap)) {
         fields.push(`${col} = ?`);
         values.push(val);
@@ -352,6 +355,20 @@ export class CanchasService {
           'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "MODIFICAR_CANCHA", "cancha", ?, ?)',
           [adminId, id, JSON.stringify(data)],
         );
+        // Aviso a quienes ya tienen turnos en una cancha que pasa a mantenimiento.
+        if (colMap.activa === false && existing.activa) {
+          const [afectados]: any = await pool.query(
+            "SELECT DISTINCT fk_usuario_id AS id FROM reserva WHERE fk_cancha_id = ? AND estado = 'CONFIRMADA' AND fecha >= ?",
+            [id, hoyArgentina()],
+          );
+          await notificar(
+            pool,
+            afectados.map((a: any) => a.id),
+            "Cancha en Mantenimiento",
+            `${existing.nombre} entró en mantenimiento. Tu reserva sigue vigente; si el complejo debe cancelarla te avisaremos y se devolverá la seña.`,
+            "ReservaAviso",
+          );
+        }
       }
       return this.getById(id);
     } else {
@@ -368,6 +385,14 @@ export class CanchasService {
       });
       return existing;
     }
+  }
+
+  private async exigirNombreLibre(db: any, nombre: string, idPropio = 0) {
+    const [rows]: any = await db.query(
+      "SELECT id FROM cancha WHERE nombre = ? AND eliminada = false AND id <> ? LIMIT 1",
+      [nombre, idPropio],
+    );
+    if (rows.length > 0) throw new AppError("Ya existe una cancha con ese nombre", 409);
   }
 
   private async exigirSinActividadFutura(db: any, id: number, accion: string) {

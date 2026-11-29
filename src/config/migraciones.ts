@@ -1,13 +1,14 @@
 import type { Pool } from 'mysql2/promise';
 
 /**
- * Migraciones aditivas e idempotentes: solo agregan columnas o tablas que falten.
- * Nunca borran ni modifican datos. Se aplican al conectar y con "npm run db:migrate".
+ * Migraciones idempotentes: agregan columnas o tablas que falten y ajustan el límite de
+ * jugadores de los torneos abiertos de pádel y tenis. Nunca borran datos. Se aplican al conectar y con "npm run db:migrate".
  */
 const COLUMNAS: Array<{ tabla: string; columna: string; definicion: string }> = [
   { tabla: 'torneo', columna: 'premio', definicion: 'VARCHAR(255) NULL' },
   { tabla: 'equipo', columna: 'puntos_penalizacion', definicion: 'INT NOT NULL DEFAULT 0' },
   { tabla: 'cancha', columna: 'eliminada', definicion: 'BOOLEAN NOT NULL DEFAULT false' },
+  { tabla: 'reserva', columna: 'saldo_abonado', definicion: 'BOOLEAN NOT NULL DEFAULT false' },
   { tabla: 'lista_espera', columna: 'notificado_at', definicion: 'DATETIME NULL' },
 ];
 
@@ -70,6 +71,13 @@ export async function aplicarMigraciones(pool: Pool): Promise<string[]> {
     await pool.query('ALTER TABLE reserva DROP INDEX uq_cancha_fecha_hora');
     aplicadas.push('reserva.uq_cancha_fecha_hora');
   }
+
+  // Pádel se juega en parejas y tenis en single o dobles: rige también para los torneos abiertos.
+  const [limites]: any = await pool.query(
+    `UPDATE torneo SET max_jugadores_equipo = 2, min_jugadores_equipo = IF(deporte = 'Padel', 2, 1)
+     WHERE deporte IN ('Padel', 'Tenis') AND estado = 'INSCRIPCION_ABIERTA' AND max_jugadores_equipo > 2`
+  );
+  if (limites.affectedRows > 0) aplicadas.push(`limites de ${limites.affectedRows} torneo(s) de pádel/tenis`);
 
   if (aplicadas.length > 0) console.log(`[Database] Migraciones aplicadas: ${aplicadas.join(', ')}`);
   return aplicadas;

@@ -76,7 +76,7 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
     }
     await db.query(`SET @SEED_PASSWORD_HASH = '${await bcrypt.hash(CLAVE, 4)}';\n${leer('seeds.sql')}`);
     // Simula la base anterior al cambio: las migraciones deben completarla sin perder datos.
-    await db.query('DROP TABLE gol_partido; ALTER TABLE torneo DROP COLUMN premio; ALTER TABLE equipo DROP COLUMN puntos_penalizacion; ALTER TABLE cancha DROP COLUMN eliminada; ALTER TABLE lista_espera DROP COLUMN notificado_at');
+    await db.query('DROP TABLE gol_partido; ALTER TABLE torneo DROP COLUMN premio; ALTER TABLE equipo DROP COLUMN puntos_penalizacion; ALTER TABLE cancha DROP COLUMN eliminada; ALTER TABLE lista_espera DROP COLUMN notificado_at; ALTER TABLE reserva DROP COLUMN saldo_abonado');
     await db.query("SET time_zone = '+00:00'");
     await arrancar();
     const cuentas = { sup: 'admin@complejoub.com', adm: 'operador@complejoub.com', arb: 'arbitro@complejoub.com', lucas: 'lucas@gmail.com', mateo: 'mateo@gmail.com', juan: 'juan@gmail.com', diego: 'diego@gmail.com', gonza: 'gonzalo@gmail.com', julian: 'julian@gmail.com', enzo: 'enzo@gmail.com', sanc: 'sancionado@gmail.com' };
@@ -91,8 +91,9 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
     await db?.end();
   });
 
+  let serie = 0;
   const crearTorneo = async (extra: object = {}) => {
-    const r = await api('POST', '/torneos', tk.adm, { nombre: 'T', deporte: 'Fútbol 5', costo_inscripcion: 0, valor_partido: 0, max_equipos: 8, min_jugadores_equipo: 1, max_jugadores_equipo: 2, fecha_inicio: dia(10), fecha_fin: dia(12), premio: 'Copa', ...extra });
+    const r = await api('POST', '/torneos', tk.adm, { nombre: `T${++serie}`, deporte: 'Fútbol 5', costo_inscripcion: 0, valor_partido: 0, max_equipos: 8, min_jugadores_equipo: 1, max_jugadores_equipo: 2, fecha_inicio: dia(10), fecha_fin: dia(12), premio: 'Copa', ...extra });
     ok(r, 201);
     return r.d.id as number;
   };
@@ -154,7 +155,9 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
     const r = await api('POST', '/reservas', tk.lucas, { canchaId: id, fecha: dia(5), hora: '10:00' });
     ok(r, 201);
     ok(await api('DELETE', `/canchas/${id}`, tk.adm), 409);
-    ok(await api('POST', `/reservas/${r.d.id}/cancelar`, tk.sup));
+    const cs = await api('POST', `/reservas/${r.d.id}/cancelar`, tk.sup);
+    ok(cs);
+    assert.equal(cs.d.aplicaDevolucion, true);
     ok(await api('DELETE', `/canchas/${id}`, tk.adm));
     assert.ok(!(await api('GET', '/canchas/admin/todas', tk.adm)).d.some((x: any) => x.id === id));
     assert.equal((await api('GET', `/canchas/${id}/disponibilidad?fecha=${dia(6)}`)).d.slots[0].estado, 'Mantenimiento');
@@ -270,11 +273,13 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
 
   it('RF-09: fixture completo para 2 a 16 equipos y exige planteles confirmados', async () => {
     for (const [deporte, n] of [['Futbol 5', 2], ['Futbol 5', 3], ['Futbol 5', 5], ['Futbol 5', 8], ['Padel', 16], ['Futbol 11', 14]] as const) {
-      const t = await crearTorneo({ deporte, max_equipos: 32 });
+      const t = await crearTorneo({ deporte, nombre: `${deporte} ${n}`, max_equipos: 32, ...(deporte === 'Padel' ? { min_jugadores_equipo: 2 } : {}) });
       for (let i = 0; i < n; i++) {
         const { insertId } = await q('INSERT INTO equipo (fk_torneo_id, fk_capitan_id, nombre) VALUES (?, 4, ?)', [t, `t${i}`]);
         await q("INSERT INTO usuario (nombre, email, contrasena_hash, rol) VALUES ('x', ?, 'x', 'Cliente')", [`f${t}_${i}@x.com`]);
         await q("INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, estado_invitacion) SELECT ?, id, 'ACEPTADA' FROM usuario WHERE email = ?", [insertId, `f${t}_${i}@x.com`]);
+        await q("INSERT INTO usuario (nombre, email, contrasena_hash, rol) VALUES ('y', ?, 'x', 'Cliente')", [`g${t}_${i}@x.com`]);
+        await q("INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, estado_invitacion) SELECT ?, id, 'ACEPTADA' FROM usuario WHERE email = ?", [insertId, `g${t}_${i}@x.com`]);
       }
       const f = await api('POST', `/torneos/${t}/generar-fixture`, tk.adm, {});
       ok(f);
@@ -367,9 +372,17 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
   });
 
   it('RF-11: tenis y pádel por sets, sin empates ni goleadores', async () => {
-    const t = await crearTorneo({ deporte: 'Padel' });
-    ok(await inscribir(tk.lucas, t, 'A'), 201);
-    ok(await inscribir(tk.juan, t, 'B'), 201);
+    for (const x of [{ max_jugadores_equipo: 4 }, { min_jugadores_equipo: 1 }]) {
+      ok(await api('POST', '/torneos', tk.adm, { nombre: 'PX', deporte: 'Padel', costo_inscripcion: 1, valor_partido: 1, max_equipos: 4, fecha_inicio: dia(10), fecha_fin: dia(12), ...x }), 400);
+    }
+    const t = await crearTorneo({ deporte: 'Padel', min_jugadores_equipo: 2 });
+    for (const [cap, dniCap, comp, dni] of [['lucas', '40123456', 'mateo', '41229400'], ['juan', '42110339', 'diego', '40887652']]) {
+      const e = await inscribir(tk[cap], t, cap, [{ dni: dniCap, position: 'Drive' }, { dni, position: 'Drive' }]);
+      ok(e, 201);
+      ok(await api('POST', `/equipos/invitaciones/${e.d.id}/responder`, tk[comp], { respuesta: 'ACEPTADA' }));
+      ok(await api('POST', `/equipos/${e.d.id}/invitar`, tk[cap], { dni: '41554912' }), 400);
+      assert.equal((await q('SELECT COUNT(dorsal) n FROM equipo_jugador WHERE fk_equipo_id = ?', [e.d.id]))[0].n, 0);
+    }
     ok(await api('POST', `/torneos/${t}/generar-fixture`, tk.adm, {}));
     const [p] = await q('SELECT * FROM partido WHERE fk_torneo_id = ?', [t]);
     await q('UPDATE partido SET fecha = ? WHERE id = ?', [dia(-1), p.id]);
@@ -408,8 +421,123 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
   it('Administración: altas, promociones y revocaciones', async () => {
     ok(await api('POST', '/admin/crear-admin', tk.sup, { nombre: 'A', email: 'a2@t.com', contrasena: '1', dni: '22333444', rol: 'Arbitro' }), 400);
     ok(await api('POST', '/admin/crear-admin', tk.sup, { nombre: 'A', email: 'a2@t.com', contrasena: 'segura1', dni: '22333444', rol: 'Arbitro' }), 201);
+    const activo = await crearTorneo();
+    ok(await inscribir(tk.lucas, activo, 'Activo'), 201);
     ok(await api('POST', '/admin/promover', tk.sup, { email: 'lucas@gmail.com', rol: 'Arbitro' }), 409);
+    ok(await api('DELETE', `/torneos/${activo}`, tk.adm));
     ok(await api('POST', '/admin/promover', tk.sup, { email: 'a2@t.com', rol: 'Administrador' }));
     ok(await api('POST', '/admin/crear-admin', tk.adm, {}), 403);
+  });
+
+  it('Reservas: límites por cliente y cobro del saldo', async () => {
+    const f = dia(40);
+    ok(await api('POST', '/reservas', tk.enzo, { canchaId: 7, fecha: f, hora: '09:00' }), 201);
+    ok(await api('POST', '/reservas', tk.enzo, { canchaId: 8, fecha: f, hora: '09:00' }), 409);
+    const par = await Promise.all([5, 6, 7, 8].map((c, i) => api('POST', '/reservas', tk.enzo, { canchaId: c, fecha: f, hora: `${10 + i}:00` })));
+    assert.deepEqual(par.map((x) => x.s).sort(), [201, 201, 409, 409]);
+    const { insertId } = await q("INSERT INTO reserva (fk_usuario_id, fk_cancha_id, fecha, hora, monto_total, monto_sena, sena_abonada) VALUES (10, 8, ?, '11:00:00', 1000, 300, 1)", [dia(-20)]);
+    ok(await api('PUT', `/reservas/${insertId}/saldo`, tk.adm), 409);
+    ok(await api('PUT', `/reservas/${insertId}/asistencia`, tk.adm, {}));
+    ok(await api('PUT', `/reservas/${insertId}/saldo`, tk.enzo), 403);
+    ok(await api('PUT', `/reservas/${insertId}/saldo`, tk.adm));
+    ok(await api('PUT', `/reservas/${insertId}/saldo`, tk.adm), 409);
+    assert.ok((await api('GET', '/reportes/dashboard', tk.adm)).d.saldosCobrados >= 700);
+  });
+
+  it('Equipos: el capitán administra su plantel y solo inscriben clientes', async () => {
+    const t = await crearTorneo({ max_jugadores_equipo: 4 });
+    ok(await inscribir(tk.adm, t, 'Admin'), 403);
+    const e = await inscribir(tk.lucas, t, 'Plantel');
+    ok(e, 201);
+    ok(await api('POST', `/equipos/${e.d.id}/invitar`, tk.lucas, { dni: '41229400', dorsal: 10 }), 409);
+    ok(await api('POST', `/equipos/${e.d.id}/invitar`, tk.lucas, { dni: '41229400', dorsal: 7 }));
+    await q("UPDATE usuario SET estado_cuenta = 'Suspendida', suspension_hasta = DATE_ADD(NOW(), INTERVAL 5 DAY) WHERE id = 5");
+    ok(await api('POST', `/equipos/invitaciones/${e.d.id}/responder`, tk.mateo, { respuesta: 'ACEPTADA' }), 403);
+    ok(await api('PUT', '/admin/clientes/5/levantar-suspension', tk.lucas), 403);
+    ok(await api('PUT', '/admin/clientes/5/levantar-suspension', tk.adm));
+    assert.equal((await api('GET', '/admin/clientes', tk.adm)).d.find((c: any) => c.id === 5).estado_cuenta, 'Activa');
+    ok(await api('DELETE', `/equipos/${e.d.id}/jugadores/5`, tk.juan), 403);
+    ok(await api('DELETE', `/equipos/${e.d.id}/jugadores/4`, tk.lucas), 400);
+    ok(await api('DELETE', `/equipos/${e.d.id}/jugadores/5`, tk.lucas));
+    ok(await api('PUT', '/auth/dni', tk.lucas, { dni: '40123999' }), 409);
+    ok(await api('DELETE', `/equipos/${e.d.id}`, tk.juan), 403);
+    ok(await api('DELETE', `/equipos/${e.d.id}`, tk.lucas));
+    ok(await api('DELETE', `/torneos/${t}`, tk.adm));
+  });
+
+  it('Actas: límite de tarjetas, anulación y espera al final del partido', async () => {
+    const t = await crearTorneo();
+    const a = await inscribir(tk.lucas, t, 'A');
+    await inscribir(tk.juan, t, 'B');
+    ok(await api('PUT', `/torneos/${t}/cancelar`, tk.adm, {}), 409);
+    ok(await api('POST', `/torneos/${t}/generar-fixture`, tk.adm, {}));
+    assert.ok((await api('GET', '/equipos/mis-partidos', tk.lucas)).d.some((x: any) => x.mi_equipo === 'A'));
+    const [p] = await q('SELECT * FROM partido WHERE fk_torneo_id = ?', [t]);
+    const ahora = new Date(Date.now() - 3 * 3600000 - 30 * 60000);
+    await q('UPDATE partido SET fecha = ?, hora = ?, fk_cancha_id = NULL WHERE id = ?', [ahora.toISOString().slice(0, 10), ahora.toISOString().slice(11, 19), p.id]);
+    ok(await api('PUT', `/partidos/${p.id}/resultado`, tk.adm, { golesLocal: 1, golesVisitante: 0 }), 409);
+    await q('UPDATE partido SET fecha = ? WHERE id = ?', [dia(-1), p.id]);
+    const tarjeta = (tipo: string, minuto: number) => ({ jugadorId: 4, equipoId: a.d.id, tipo, minuto });
+    ok(await api('PUT', `/partidos/${p.id}/resultado`, tk.adm, { golesLocal: 1, golesVisitante: 0, tarjetas: [1, 2, 3].map((m) => tarjeta('AMARILLA', m)) }), 400);
+    ok(await api('PUT', `/partidos/${p.id}/resultado`, tk.adm, { golesLocal: 1, golesVisitante: 0, tarjetas: [tarjeta('AMARILLA', 1), tarjeta('AMARILLA', 2), tarjeta('ROJA', 2)] }));
+    const s = await q('SELECT id FROM sancion WHERE fk_partido_id = ? ORDER BY id', [p.id]);
+    assert.equal(s.length, 3);
+    ok(await api('DELETE', `/sanciones/${s[0].id}`, tk.lucas), 403);
+    ok(await api('DELETE', `/sanciones/${s[0].id}`, tk.adm));
+    assert.equal((await q('SELECT COUNT(*) n FROM sancion WHERE fk_partido_id = ?', [p.id]))[0].n, 2);
+  });
+
+  it('Recordatorio: un único aviso por partido próximo', async () => {
+    const t = await crearTorneo();
+    await inscribir(tk.lucas, t, 'A');
+    await inscribir(tk.juan, t, 'B');
+    ok(await api('POST', `/torneos/${t}/generar-fixture`, tk.adm, {}));
+    const m = new Date(Date.now() - 3 * 3600000 + 24 * 3600000).toISOString();
+    await q('UPDATE partido SET fecha = ?, hora = ?, fk_cancha_id = NULL WHERE fk_torneo_id = ?', [m.slice(0, 10), m.slice(11, 13) + ':00:00', t]);
+    const [x] = await Promise.all([1, 2, 3].map(() => api('GET', '/notificaciones', tk.lucas)));
+    ok(x);
+    assert.equal((await q("SELECT COUNT(*) n FROM notificacion WHERE fk_usuario_id = 4 AND tipo = 'TorneoRecordatorio'"))[0].n, 1);
+    ok(await api('PUT', `/torneos/${t}/cancelar`, tk.adm, { motivo: 'fin' }));
+  });
+
+  it('Cuenta: perfil, cambio y recuperación de contraseña', async () => {
+    ok(await api('PUT', '/auth/perfil', tk.julian, { nombre: 'Julián A.', telefono: '11 2222-3333' }));
+    ok(await api('PUT', '/auth/perfil', tk.julian, { nombre: 'x', telefono: '' }), 400);
+    ok(await api('PUT', '/auth/contrasena', tk.julian, { actual: 'mal', nueva: 'NuevaClave1' }), 400);
+    ok(await api('PUT', '/auth/contrasena', tk.julian, { actual: CLAVE, nueva: '123' }), 400);
+    ok(await api('PUT', '/auth/contrasena', tk.julian, { actual: CLAVE, nueva: 'NuevaClave1' }));
+    ok(await api('POST', '/auth/login', undefined, { email: 'julian@gmail.com', contrasena: CLAVE }), 401);
+    ok(await api('POST', '/auth/login', undefined, { email: 'julian@gmail.com', contrasena: 'NuevaClave1' }));
+    ok(await api('POST', '/auth/restablecer', undefined, { email: 'enzo@gmail.com', codigo: '123456', contrasena: 'Otra12345' }), 400);
+    const inexistente = await api('POST', '/auth/recuperar', undefined, { email: 'no@existe.com' });
+    const real = await api('POST', '/auth/recuperar', undefined, { email: 'enzo@gmail.com' });
+    assert.deepEqual(inexistente, real);
+    const [{ c }] = await q("SELECT codigo_verificacion c FROM usuario WHERE email = 'enzo@gmail.com'");
+    ok(await api('POST', '/auth/restablecer', undefined, { email: 'enzo@gmail.com', codigo: c === '000000' ? '111111' : '000000', contrasena: 'Otra12345' }), 400);
+    ok(await api('POST', '/auth/restablecer', undefined, { email: 'enzo@gmail.com', codigo: c, contrasena: 'Otra12345' }));
+    ok(await api('POST', '/auth/restablecer', undefined, { email: 'enzo@gmail.com', codigo: c, contrasena: 'Otra99999' }), 400);
+    ok(await api('POST', '/auth/login', undefined, { email: 'enzo@gmail.com', contrasena: 'Otra12345' }));
+  });
+
+  it('Vencimientos: suspensión cumplida, torneos pasados y prioridad de lista de espera', async () => {
+    await q("UPDATE usuario SET estado_cuenta = 'Suspendida', inasistencias = 3, suspension_hasta = DATE_SUB(NOW(), INTERVAL 1 MINUTE) WHERE id = 9");
+    await q("UPDATE usuario SET estado_cuenta = 'Suspendida', inasistencias = 3, suspension_hasta = DATE_ADD(NOW(), INTERVAL 1 HOUR) WHERE id = 8");
+    const abierto = await crearTorneo();
+    const curso = await crearTorneo();
+    await q('UPDATE torneo SET fecha_inicio = ?, fecha_fin = ? WHERE id = ?', [dia(-9), dia(-1), abierto]);
+    await q("UPDATE torneo SET estado = 'EN_CURSO', fecha_inicio = ?, fecha_fin = ? WHERE id = ?", [dia(-9), dia(-1), curso]);
+    const vigente = await crearTorneo();
+    const f = dia(50);
+    await q("INSERT INTO lista_espera (fk_usuario_id, fk_cancha_id, fecha, hora, estado, notificado_at) VALUES (6, 6, ?, '10:00:00', 'NOTIFICADO', DATE_SUB(NOW(), INTERVAL 31 MINUTE)), (7, 6, ?, '10:00:00', 'PENDIENTE', NULL)", [f, f]);
+    // Reiniciar la API fuerza la sincronización sin esperar el intervalo
+    servidor.kill();
+    await new Promise((r) => setTimeout(r, 800));
+    await arrancar();
+    ok(await api('GET', '/canchas'));
+    assert.deepEqual(await q('SELECT estado_cuenta e, inasistencias i FROM usuario WHERE id IN (8, 9) ORDER BY id'), [{ e: 'Suspendida', i: 3 }, { e: 'Activa', i: 0 }]);
+    assert.deepEqual((await q('SELECT estado FROM torneo WHERE id IN (?) ORDER BY id', [[abierto, curso, vigente]])).map((x: any) => x.estado), ['CANCELADO', 'FINALIZADO', 'INSCRIPCION_ABIERTA']);
+    assert.deepEqual((await q("SELECT estado FROM lista_espera WHERE fecha = ? ORDER BY fk_usuario_id", [f])).map((x: any) => x.estado), ['CANCELADO', 'NOTIFICADO']);
+    ok(await api('POST', '/reservas', tk.lucas, { canchaId: 6, fecha: f, hora: '10:00' }), 409);
+    ok(await api('POST', '/reservas', tk.diego, { canchaId: 6, fecha: f, hora: '10:00' }), 201);
   });
 });

@@ -60,6 +60,38 @@ export class AuthController {
       next(error);
     }
   }
+
+  async cambiarContrasena(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.status(200).json({ success: true, data: await authService.cambiarContrasena(req.user!.id, req.body?.actual, req.body?.nueva) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async solicitarRecuperacion(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.status(200).json({ success: true, data: await authService.solicitarRecuperacion(req.body?.email) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async restablecerContrasena(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.status(200).json({ success: true, data: await authService.restablecerContrasena(req.body?.email, req.body?.codigo, req.body?.contrasena) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async actualizarPerfil(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.status(200).json({ success: true, data: await authService.actualizarPerfil(req.user!.id, req.body ?? {}) });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const authController = new AuthController();

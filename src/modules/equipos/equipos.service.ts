@@ -28,6 +28,8 @@ export function getPosicionesValidas(deporte?: string): string[] {
   return ['Arquero', 'Defensor', 'Mediocampista', 'Delantero'];
 }
 
+const esDeporteSinDorsal = (deporte: string) => deporte === 'Padel' || deporte === 'Tenis';
+
 /** Una suspensión solo impide participar mientras no haya vencido. */
 function estaSuspendido(u: any): boolean {
   return u.estado_cuenta === 'Suspendida' && (!u.suspension_hasta || new Date(u.suspension_hasta) > new Date());
@@ -242,6 +244,10 @@ export class EquiposService {
       throw new AppError('Un usuario con rol Árbitro no puede inscribir equipos ni participar en torneos', 403);
     }
 
+    if (esRolAdmin(capitanUser.rol)) {
+      throw new AppError('Solo los clientes pueden inscribir equipos', 403);
+    }
+
     if (estaSuspendido(capitanUser)) {
       throw new AppError('Tu cuenta se encuentra suspendida temporalmente por acumulación de inasistencias o sanciones.', 403);
     }
@@ -408,6 +414,7 @@ export class EquiposService {
       }
 
       // 2. Ejecutar inserción en transacción MySQL atómica
+      const sinDorsal = esDeporteSinDorsal(torneo.deporte);
       const equipoId = await enTransaccion(async (connection) => {
         // Bloquear el torneo ordena las inscripciones simultáneas y evita exceder el cupo
         const [tRows]: any = await connection.query(
@@ -451,15 +458,16 @@ export class EquiposService {
 
         // Registrar al capitán automáticamente en la nómina (dorsal 10 por defecto, capitán = true)
         await connection.query(
-          'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, 10, true, "ACEPTADA", NOW())',
-          [nuevoId, capitanId]
+          'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, ?, true, "ACEPTADA", NOW())',
+          [nuevoId, capitanId, sinDorsal ? null : 10]
         );
 
         // Los compañeros quedan invitados: se suman al plantel recién cuando aceptan (RF-14 / RF-15)
         for (let i = 0; i < resolvedTeammates.length; i++) {
           const t = resolvedTeammates[i];
           const defaultDorsal = (i + 1 === 10) ? 11 : (i + 1);
-          const dorsal = t.dorsal || defaultDorsal;
+          // Pádel y tenis no usan dorsales
+          const dorsal = sinDorsal ? null : t.dorsal || defaultDorsal;
           await connection.query(
             'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, ?, false, "PENDIENTE", NULL)',
             [nuevoId, t.user.id, dorsal]
@@ -592,11 +600,11 @@ export class EquiposService {
     const emailUsuario = String(data.emailUsuario ?? '').trim();
     const dniUsuario = String(data.dni ?? '').replace(/\D/g, '');
     if (!emailUsuario && !dniUsuario) throw new AppError('Indicá el DNI o el correo del jugador', 400);
-    const dorsal = data.dorsal === undefined || data.dorsal === null ? null : Number(data.dorsal);
+    const equipo = await this.getById(equipoId);
+    const dorsal = data.dorsal === undefined || data.dorsal === null || esDeporteSinDorsal(equipo.deporte) ? null : Number(data.dorsal);
     if (dorsal !== null && (!Number.isInteger(dorsal) || dorsal < 1 || dorsal > 99)) {
       throw new AppError('El dorsal debe ser un número entre 1 y 99', 400);
     }
-    const equipo = await this.getById(equipoId);
 
     if (equipo.fk_capitan_id !== capitanId) {
       throw new AppError('Solo el capitán del equipo puede enviar invitaciones', 403);
@@ -654,6 +662,14 @@ export class EquiposService {
           throw new AppError(`Se alcanzó el límite máximo de ${equipo.max_jugadores_equipo} jugadores para este deporte`, 400);
         }
         await this.validarNoParticipaEnTorneoDb(conn, invitedUser.id, equipo.fk_torneo_id, invitedUser.nombre);
+
+        if (dorsal !== null) {
+          const [usado]: any = await conn.query(
+            "SELECT 1 FROM equipo_jugador WHERE fk_equipo_id = ? AND dorsal = ? AND fk_usuario_id <> ? AND estado_invitacion <> 'RECHAZADA' LIMIT 1",
+            [equipoId, dorsal, invitedUser.id]
+          );
+          if (usado.length > 0) throw new AppError(`El dorsal ${dorsal} ya está asignado en el equipo`, 409);
+        }
 
         // Un jugador que rechazó antes puede volver a ser invitado
         const [existing]: any = await conn.query(
@@ -845,6 +861,10 @@ export class EquiposService {
           if (eq[0].estado !== 'INSCRIPCION_ABIERTA') {
             throw new AppError('Las inscripciones del torneo ya cerraron', 409);
           }
+          const [yo]: any = await conn.query('SELECT estado_cuenta, suspension_hasta FROM usuario WHERE id = ?', [usuarioId]);
+          if (estaSuspendido(yo[0])) {
+            throw new AppError('Tu cuenta está suspendida: no podés sumarte a un equipo', 403);
+          }
           await this.validarNoParticipaEnTorneoDb(conn, usuarioId, eq[0].fk_torneo_id, eq[0].jugador, undefined, equipoId);
         }
 
@@ -983,9 +1003,10 @@ export class EquiposService {
   }
 
   /**
-   * Retiro de un equipo por la administración, antes de generar el fixture
+   * Baja de un equipo por su capitán o la administración, antes de generar el fixture
    */
-  async retirar(equipoId: number, adminId: number) {
+  async retirar(equipoId: number, usuarioId: number, rol: string) {
+    const porAdmin = esRolAdmin(rol);
     return enTransaccion(async (conn) => {
       const [rows]: any = await conn.query(
         `SELECT e.*, t.nombre AS torneo_nombre, t.estado AS torneo_estado
@@ -994,20 +1015,71 @@ export class EquiposService {
       );
       if (!rows.length) throw new AppError('Equipo no encontrado', 404);
       const equipo = rows[0];
+      if (!porAdmin && Number(equipo.fk_capitan_id) !== usuarioId) {
+        throw new AppError('Solo el capitán o la administración pueden dar de baja el equipo', 403);
+      }
       if (equipo.torneo_estado !== 'INSCRIPCION_ABIERTA') {
         throw new AppError('Solo se puede retirar un equipo antes de generar el fixture', 409);
       }
+      const [plantel]: any = await conn.query(
+        "SELECT fk_usuario_id AS id FROM equipo_jugador WHERE fk_equipo_id = ? AND estado_invitacion = 'ACEPTADA'",
+        [equipoId]
+      );
       await notificar(
         conn,
-        [equipo.fk_capitan_id],
+        plantel.map((j: any) => j.id),
         'Equipo Retirado',
-        `La administración retiró a ${equipo.nombre} de ${equipo.torneo_nombre}. Se reintegra el costo de inscripción.`,
+        `${porAdmin ? 'La administración' : 'El capitán'} retiró a ${equipo.nombre} de ${equipo.torneo_nombre}. Se reintegra el costo de inscripción.`,
         'TorneoInscripcion'
       );
       await conn.query('DELETE FROM equipo WHERE id = ?', [equipoId]);
-      await auditar(conn, adminId, 'RETIRAR_EQUIPO', 'equipo', equipoId, { nombre: equipo.nombre, torneo: equipo.torneo_nombre });
+      await auditar(conn, usuarioId, 'RETIRAR_EQUIPO', 'equipo', equipoId, { nombre: equipo.nombre, torneo: equipo.torneo_nombre });
       return { id: equipoId, message: `${equipo.nombre} fue retirado del torneo` };
     });
+  }
+
+  /**
+   * El capitán quita a un jugador o anula su invitación mientras la inscripción está abierta
+   */
+  async quitarJugador(equipoId: number, capitanId: number, jugadorId: number) {
+    return enTransaccion(async (conn) => {
+      const [rows]: any = await conn.query(
+        `SELECT e.nombre, e.fk_capitan_id, t.estado, t.nombre AS torneo_nombre
+         FROM equipo e JOIN torneo t ON t.id = e.fk_torneo_id WHERE e.id = ? FOR UPDATE`,
+        [equipoId]
+      );
+      if (!rows.length) throw new AppError('Equipo no encontrado', 404);
+      if (Number(rows[0].fk_capitan_id) !== capitanId) throw new AppError('Solo el capitán puede modificar el plantel', 403);
+      if (rows[0].estado !== 'INSCRIPCION_ABIERTA') throw new AppError('El plantel ya está cerrado', 409);
+      if (jugadorId === capitanId) throw new AppError('El capitán no puede quitarse: podés dar de baja el equipo', 400);
+      const [r]: any = await conn.query('DELETE FROM equipo_jugador WHERE fk_equipo_id = ? AND fk_usuario_id = ?', [equipoId, jugadorId]);
+      if (r.affectedRows === 0) throw new AppError('El jugador no integra el equipo', 404);
+      await notificar(conn, [jugadorId], 'Baja de Equipo', `Ya no integrás ${rows[0].nombre} en ${rows[0].torneo_nombre}.`, 'InvitacionEquipo');
+      return { equipoId, jugadorId };
+    });
+  }
+
+  /**
+   * Partidos de los equipos del usuario: próximos y últimos disputados
+   */
+  async getMisPartidos(usuarioId: number) {
+    const [rows]: any = await getPool()!.query(
+      `SELECT p.id, p.fecha, p.hora, p.estado, p.numero_fecha, p.goles_local, p.goles_visitante,
+              t.nombre AS torneo_nombre, t.deporte, c.nombre AS cancha_nombre, el.nombre AS equipo_local,
+              ev.nombre AS equipo_visitante, e.nombre AS mi_equipo, ej.es_capitan, u.nombre AS arbitro_nombre
+       FROM equipo_jugador ej
+       JOIN equipo e ON e.id = ej.fk_equipo_id
+       JOIN partido p ON p.fk_equipo_local_id = e.id OR p.fk_equipo_visitante_id = e.id
+       JOIN torneo t ON t.id = p.fk_torneo_id
+       JOIN equipo el ON el.id = p.fk_equipo_local_id
+       LEFT JOIN equipo ev ON ev.id = p.fk_equipo_visitante_id
+       LEFT JOIN cancha c ON c.id = p.fk_cancha_id
+       LEFT JOIN usuario u ON u.id = p.fk_arbitro_id
+       WHERE ej.fk_usuario_id = ? AND ej.estado_invitacion = 'ACEPTADA' AND t.estado <> 'CANCELADO'
+       ORDER BY p.fecha, p.hora`,
+      [usuarioId]
+    );
+    return rows;
   }
 
   /**
@@ -1015,6 +1087,29 @@ export class EquiposService {
    */
   async getMisEstadisticas(usuarioId: number) {
     const pool = getPool()!;
+    const [porDeporte]: any = await pool.query(
+      `SELECT t.deporte, COUNT(*) AS jugados,
+              SUM(IF(p.fk_equipo_local_id = ej.fk_equipo_id, p.goles_local > p.goles_visitante, p.goles_visitante > p.goles_local)) AS ganados,
+              SUM(p.goles_local = p.goles_visitante) AS empatados
+       FROM equipo_jugador ej
+       JOIN partido p ON ej.fk_equipo_id IN (p.fk_equipo_local_id, p.fk_equipo_visitante_id)
+       JOIN torneo t ON t.id = p.fk_torneo_id
+       WHERE ej.fk_usuario_id = ? AND ej.estado_invitacion = 'ACEPTADA' AND p.estado = 'DISPUTADO' AND p.fk_equipo_visitante_id IS NOT NULL
+       GROUP BY t.deporte`,
+      [usuarioId]
+    );
+    const [golesDeporte]: any = await pool.query(
+      `SELECT t.deporte, SUM(g.cantidad) AS goles FROM gol_partido g
+       JOIN partido p ON p.id = g.fk_partido_id JOIN torneo t ON t.id = p.fk_torneo_id
+       WHERE g.fk_usuario_id = ? GROUP BY t.deporte`,
+      [usuarioId]
+    );
+    const [tarjetasDeporte]: any = await pool.query(
+      `SELECT t.deporte, SUM(s.tipo_sancion = 'Tarjeta Amarilla') AS amarillas, SUM(s.tipo_sancion = 'Tarjeta Roja') AS rojas
+       FROM sancion s JOIN partido p ON p.id = s.fk_partido_id JOIN torneo t ON t.id = p.fk_torneo_id
+       WHERE s.fk_usuario_id = ? GROUP BY t.deporte`,
+      [usuarioId]
+    );
     const [partidos]: any = await pool.query(
       `SELECT COUNT(*) AS jugados,
               SUM(IF(p.fk_equipo_local_id = ej.fk_equipo_id, p.goles_local > p.goles_visitante, p.goles_visitante > p.goles_local)) AS ganados
@@ -1034,6 +1129,16 @@ export class EquiposService {
       [usuarioId]
     );
     return {
+      porDeporte: porDeporte.map((d: any) => ({
+        deporte: d.deporte,
+        jugados: Number(d.jugados),
+        ganados: Number(d.ganados),
+        empatados: Number(d.empatados),
+        perdidos: Number(d.jugados) - Number(d.ganados) - Number(d.empatados),
+        goles: Number(golesDeporte.find((g: any) => g.deporte === d.deporte)?.goles ?? 0),
+        amarillas: Number(tarjetasDeporte.find((x: any) => x.deporte === d.deporte)?.amarillas ?? 0),
+        rojas: Number(tarjetasDeporte.find((x: any) => x.deporte === d.deporte)?.rojas ?? 0),
+      })),
       partidosJugados: Number(partidos[0].jugados),
       partidosGanados: Number(partidos[0].ganados ?? 0),
       goles: Number(goles[0].goles),

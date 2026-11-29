@@ -436,7 +436,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       valor_partido: 3000,
       max_equipos: 8,
       min_jugadores_equipo: 2,
-      max_jugadores_equipo: 4
+      max_jugadores_equipo: 2
     }, 1);
 
     const eqMulti = await equiposService.inscribirEquipo(10, {

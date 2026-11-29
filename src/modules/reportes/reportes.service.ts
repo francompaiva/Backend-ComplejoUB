@@ -24,6 +24,7 @@ export class ReportesService {
            SUM(estado = 'CANCELADA') AS canceladas,
            SUM(estado = 'INASISTENCIA') AS inasistencias,
            SUM(IF(sena_abonada AND (estado <> 'CANCELADA' OR devolucion_sena = 0), monto_sena, 0)) AS senas,
+           SUM(IF(saldo_abonado, monto_total - monto_sena, 0)) AS saldos,
            SUM(IF(estado IN ('CONFIRMADA', 'FINALIZADA'), monto_total, 0)) AS volumen
          FROM reserva`,
         [today]
@@ -73,6 +74,7 @@ export class ReportesService {
         reservasVigentes: Number(t.reservas_vigentes || 0),
         reservasCanceladas: Number(t.canceladas || 0),
         ingresosSenas: Number(t.senas || 0),
+        saldosCobrados: Number(t.saldos || 0),
         volumenTotal: Number(t.volumen || 0),
         ingresosInscripciones: Number(inscripciones[0].total || 0),
         torneosActivos: Number(torneos[0].activos || 0),

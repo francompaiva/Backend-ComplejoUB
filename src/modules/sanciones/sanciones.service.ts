@@ -135,6 +135,25 @@ export class SancionesService {
       return sancion;
     }
   }
+
+  /** Anula una tarjeta u observación cargada por error. Las automáticas se gestionan por su propia función. */
+  async anular(id: number, adminId: number) {
+    return enTransaccion(async (conn) => {
+      const [rows]: any = await conn.query('SELECT * FROM sancion WHERE id = ? FOR UPDATE', [id]);
+      if (!rows.length) throw new AppError('Sanción no encontrada', 404);
+      const s = rows[0];
+      if (s.tipo_sancion === 'Suspensión 2 semanas') {
+        throw new AppError('La suspensión por inasistencias se levanta desde Clientes', 409);
+      }
+      if (s.tipo_sancion === 'Penalización de puntos') {
+        throw new AppError('La penalización se modifica desde la tabla de posiciones', 409);
+      }
+      await conn.query('DELETE FROM sancion WHERE id = ?', [id]);
+      await notificar(conn, [s.fk_usuario_id], 'Sanción Anulada', `La administración anuló: ${s.tipo_sancion} (${s.descripcion}).`, 'Sancion');
+      await auditar(conn, adminId, 'ANULAR_SANCION', 'sancion', id, { usuarioId: s.fk_usuario_id, tipo: s.tipo_sancion, descripcion: s.descripcion });
+      return { id };
+    });
+  }
 }
 
 export const sancionesService = new SancionesService();

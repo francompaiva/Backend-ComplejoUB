@@ -25,6 +25,9 @@ const otpRequestTimestamps = new Map<string, number>();
 const loginFallidos = new Map<string, { cantidad: number; hasta: number }>();
 const MAX_LOGIN_FALLIDOS = 8;
 const BLOQUEO_LOGIN_MS = 15 * 60 * 1000;
+const cambioFallidos = new Map<number, { cantidad: number; hasta: number }>();
+const recuperacionEnviada = new Map<string, number>();
+const recuperacionIntentos = new Map<string, number>();
 const otpVerificationAttempts = new Map<string, number>();
 
 export class AuthService {
@@ -565,6 +568,17 @@ export class AuthService {
 
     if (isDbConnected()) {
       const pool = getPool()!;
+      // Con un equipo en competencia el DNI identifica al jugador y no puede cambiarse
+      const [enTorneo]: any = await pool.query(
+        `SELECT 1 FROM usuario u JOIN equipo_jugador ej ON ej.fk_usuario_id = u.id
+         JOIN equipo e ON e.id = ej.fk_equipo_id JOIN torneo t ON t.id = e.fk_torneo_id
+         WHERE u.id = ? AND u.dni IS NOT NULL AND u.dni <> '' AND ej.estado_invitacion = 'ACEPTADA'
+           AND t.estado IN ('INSCRIPCION_ABIERTA', 'EN_CURSO') LIMIT 1`,
+        [userId]
+      );
+      if (enTorneo.length > 0) {
+        throw new AppError('No podés cambiar el DNI mientras integrás un equipo en un torneo activo', 409);
+      }
       // Validar que ningún otro usuario tenga el mismo DNI
       const [existing]: any = await pool.query(
         'SELECT id FROM usuario WHERE REPLACE(REPLACE(dni, ".", ""), " ", "") = ? AND id != ?',
@@ -586,6 +600,96 @@ export class AuthService {
       user.dni = cleanDni;
       return { success: true, dni: cleanDni, message: 'DNI actualizado correctamente' };
     }
+  }
+
+  private validarContrasena(valor: unknown): string {
+    if (typeof valor !== 'string' || valor.length < 6 || valor.length > 72) {
+      throw new AppError('La contraseña debe tener entre 6 y 72 caracteres', 400);
+    }
+    return valor;
+  }
+
+  /** Cambio de contraseña con la sesión iniciada */
+  async cambiarContrasena(userId: number, actual: unknown, nueva: unknown) {
+    const claveNueva = this.validarContrasena(nueva);
+    const pool = getPool()!;
+    const intentos = cambioFallidos.get(userId);
+    if (intentos && intentos.hasta > Date.now() && intentos.cantidad >= 5) {
+      throw new AppError('Demasiados intentos fallidos. Aguardá 15 minutos.', 429);
+    }
+    const [rows]: any = await pool.query('SELECT contrasena_hash FROM usuario WHERE id = ?', [userId]);
+    if (!(await bcrypt.compare(String(actual ?? ''), rows[0].contrasena_hash))) {
+      const vigente = intentos && intentos.hasta > Date.now() ? intentos.cantidad : 0;
+      cambioFallidos.set(userId, { cantidad: vigente + 1, hasta: Date.now() + BLOQUEO_LOGIN_MS });
+      throw new AppError('La contraseña actual es incorrecta', 400);
+    }
+    if (claveNueva === actual) throw new AppError('La contraseña nueva debe ser distinta de la actual', 400);
+    await pool.query('UPDATE usuario SET contrasena_hash = ? WHERE id = ?', [await bcrypt.hash(claveNueva, 10), userId]);
+    cambioFallidos.delete(userId);
+    return { message: 'Contraseña actualizada' };
+  }
+
+  /** Envía un código para restablecer la contraseña. La respuesta no revela si el correo existe. */
+  async solicitarRecuperacion(emailPedido: unknown) {
+    const email = String(emailPedido ?? '').trim().toLowerCase();
+    const respuesta = { message: 'Si el correo está registrado, te enviamos un código para restablecer la contraseña.' };
+    if (!email) throw new AppError('El email es obligatorio', 400);
+    const ultimo = recuperacionEnviada.get(email);
+    if (ultimo && Date.now() - ultimo < 60000) {
+      throw new AppError('Aguardá un minuto antes de pedir otro código.', 429);
+    }
+    if (recuperacionEnviada.size > 5000) recuperacionEnviada.clear();
+    recuperacionEnviada.set(email, Date.now());
+    const pool = getPool()!;
+    const [rows]: any = await pool.query(
+      "SELECT id, nombre, email FROM usuario WHERE email = ? AND email_verificado = true AND estado_cuenta <> 'Inactiva'",
+      [email]
+    );
+    if (rows.length > 0) {
+      const codigo = randomInt(100000, 1000000).toString();
+      await pool.query('UPDATE usuario SET codigo_verificacion = ?, codigo_expiracion = ? WHERE id = ?', [
+        codigo,
+        new Date(Date.now() + 15 * 60 * 1000),
+        rows[0].id,
+      ]);
+      recuperacionIntentos.set(email, 0);
+      // Sin esperar el envío: el tiempo de respuesta tampoco delata si la cuenta existe.
+      void emailService.enviarCodigoRecuperacion(rows[0].email, rows[0].nombre, codigo).catch(() => undefined);
+    }
+    return respuesta;
+  }
+
+  async restablecerContrasena(emailPedido: unknown, codigoPedido: unknown, nueva: unknown) {
+    const email = String(emailPedido ?? '').trim().toLowerCase();
+    const codigo = String(codigoPedido ?? '').trim();
+    const claveNueva = this.validarContrasena(nueva);
+    const intentos = recuperacionIntentos.get(email);
+    // Sin una solicitud previa en curso no hay código que validar.
+    if (intentos === undefined || intentos >= 5) {
+      throw new AppError('El código es inválido o venció. Solicitá uno nuevo.', 400);
+    }
+    recuperacionIntentos.set(email, intentos + 1);
+    const pool = getPool()!;
+    const [r]: any = await pool.query(
+      `UPDATE usuario SET contrasena_hash = ?, codigo_verificacion = NULL, codigo_expiracion = NULL
+       WHERE email = ? AND email_verificado = true AND codigo_verificacion = ? AND codigo_expiracion > NOW()`,
+      [await bcrypt.hash(claveNueva, 10), email, codigo]
+    );
+    if (!/^\d{6}$/.test(codigo) || r.affectedRows !== 1) {
+      throw new AppError('El código es inválido o venció. Solicitá uno nuevo.', 400);
+    }
+    recuperacionIntentos.delete(email);
+    return { message: 'Contraseña restablecida. Ya podés iniciar sesión.' };
+  }
+
+  /** RF-12: datos de contacto del propio usuario */
+  async actualizarPerfil(userId: number, datos: { nombre?: unknown; telefono?: unknown }) {
+    const nombre = typeof datos.nombre === 'string' ? datos.nombre.trim() : '';
+    const telefono = typeof datos.telefono === 'string' ? datos.telefono.trim() : '';
+    if (nombre.length < 3 || nombre.length > 100) throw new AppError('El nombre debe tener entre 3 y 100 caracteres', 400);
+    if (telefono && !/^[+\d\s()-]{6,30}$/.test(telefono)) throw new AppError('El teléfono no es válido', 400);
+    await getPool()!.query('UPDATE usuario SET nombre = ?, telefono = ? WHERE id = ?', [nombre, telefono || null, userId]);
+    return this.getProfile(userId);
   }
 
   private generateToken(id: number, email: string, rol: string): string {

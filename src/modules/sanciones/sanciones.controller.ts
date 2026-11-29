@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { validarId } from '../../utils/fechas.js';
 import { esRolAdmin } from '../../utils/roles.js';
 import { sancionesService } from './sanciones.service.js';
 
@@ -27,6 +28,15 @@ export class SancionesController {
       const creadorId = req.user!.id;
       const result = await sancionesService.create(req.body ?? {}, creadorId, req.user!.rol);
       res.status(201).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async anular(req: Request, res: Response, next: NextFunction) {
+    try {
+      const id = validarId(req.params.id, 'identificador de sanción');
+      res.status(200).json({ success: true, data: await sancionesService.anular(id, req.user!.id) });
     } catch (error) {
       next(error);
     }

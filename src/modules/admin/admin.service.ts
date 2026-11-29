@@ -1,6 +1,8 @@
 import bcrypt from 'bcryptjs';
 import { isDbConnected, getPool } from '../../config/database.js';
 import { store, UsuarioModel } from '../../config/in-memory-store.js';
+import { enTransaccion } from '../../utils/transaccion.js';
+import { auditar, notificar } from '../../utils/notificar.js';
 import { AppError } from '../../middlewares/error.middleware.js';
 
 export class AdminService {
@@ -239,6 +241,29 @@ export class AdminService {
 
       return { success: true, message: `Permisos revocados. ${user.nombre} ahora es Cliente.` };
     }
+  }
+
+  /** Clientes registrados, con su situación de asistencia (alcance 4.2) */
+  async getClientes() {
+    const [rows]: any = await getPool()!.query(
+      `SELECT u.id, u.nombre, u.email, u.dni, u.telefono, u.inasistencias, u.estado_cuenta, u.suspension_hasta,
+              u.email_verificado, u.created_at,
+              (SELECT COUNT(*) FROM reserva r WHERE r.fk_usuario_id = u.id AND r.estado <> 'CANCELADA') AS reservas
+       FROM usuario u WHERE u.rol = 'Cliente' ORDER BY (u.estado_cuenta = 'Suspendida') DESC, u.nombre`
+    );
+    return rows;
+  }
+
+  async levantarSuspension(id: number, adminId: number) {
+    return enTransaccion(async (conn) => {
+      const [rows]: any = await conn.query('SELECT estado_cuenta, nombre FROM usuario WHERE id = ? FOR UPDATE', [id]);
+      if (!rows.length) throw new AppError('Usuario no encontrado', 404);
+      if (rows[0].estado_cuenta !== 'Suspendida') throw new AppError('La cuenta no está suspendida', 409);
+      await conn.query("UPDATE usuario SET estado_cuenta = 'Activa', suspension_hasta = NULL, inasistencias = 0 WHERE id = ?", [id]);
+      await notificar(conn, [id], 'Suspensión Levantada', 'La administración levantó tu suspensión. Ya podés volver a reservar.', 'Sancion');
+      await auditar(conn, adminId, 'LEVANTAR_SUSPENSION', 'usuario', id, { nombre: rows[0].nombre });
+      return { id, estado_cuenta: 'Activa' };
+    });
   }
 }
 

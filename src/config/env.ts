@@ -26,6 +26,11 @@ export const ENV = {
     OTP_MASTER_CODE: process.env.NODE_ENV === 'production' ? '' : process.env.OTP_MASTER_CODE || '',
   },
   CORS_ORIGIN: process.env.CORS_ORIGIN || '*',
+  // Envío por API HTTPS: funciona en hostings que bloquean el puerto SMTP (Render gratuito).
+  BREVO: {
+    API_KEY: process.env.BREVO_API_KEY || '',
+    SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL || process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER || '',
+  },
   SMTP: {
     HOST: process.env.SMTP_HOST || '',
     PORT: process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT, 10) : 587,

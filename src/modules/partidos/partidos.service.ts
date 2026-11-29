@@ -8,6 +8,7 @@ import { esRolAdmin } from "../../utils/roles.js";
 import {
   diaSemana,
   formatoFecha,
+  hoyArgentina,
   inicioTurno,
   validarFecha,
   validarHoraTurno,
@@ -23,13 +24,13 @@ const esDeporteDeSets = (deporte: string) => deporte === "Tenis" || deporte === 
  */
 async function actualizarEstadoTorneo(conn: PoolConnection, torneoId: number) {
   const [rows]: any = await conn.query(
-    `SELECT t.estado, t.nombre, SUM(p.estado <> 'DISPUTADO') AS pendientes, COUNT(p.id) AS total
+    `SELECT t.estado, t.nombre, t.fecha_fin, SUM(p.estado <> 'DISPUTADO') AS pendientes, COUNT(p.id) AS total
      FROM torneo t JOIN partido p ON p.fk_torneo_id = t.id AND p.fk_equipo_visitante_id IS NOT NULL
-     WHERE t.id = ? GROUP BY t.id, t.estado, t.nombre`,
+     WHERE t.id = ? GROUP BY t.id, t.estado, t.nombre, t.fecha_fin`,
     [torneoId],
   );
   if (!rows.length) return;
-  const { estado, nombre, pendientes } = rows[0];
+  const { estado, nombre, pendientes, fecha_fin } = rows[0];
   if (estado === "EN_CURSO" && Number(pendientes) === 0) {
     await conn.query("UPDATE torneo SET estado = 'FINALIZADO' WHERE id = ?", [torneoId]);
     const [equipos]: any = await conn.query(
@@ -43,7 +44,7 @@ async function actualizarEstadoTorneo(conn: PoolConnection, torneoId: number) {
       `Finalizó ${nombre}. Campeón: ${equipos[0]?.nombre ?? "-"}.`,
       "TorneoFinalizado",
     );
-  } else if (estado === "FINALIZADO" && Number(pendientes) > 0) {
+  } else if (estado === "FINALIZADO" && Number(pendientes) > 0 && fecha_fin >= hoyArgentina()) {
     await conn.query("UPDATE torneo SET estado = 'EN_CURSO' WHERE id = ?", [torneoId]);
   }
 }
@@ -170,7 +171,11 @@ export class PartidosService {
       );
       if (!rows || rows.length === 0)
         throw new AppError("Partido no encontrado", 404);
-      return rows[0];
+      const [goleadores]: any = await pool.query(
+        "SELECT fk_usuario_id AS jugador_id, fk_equipo_id AS equipo_id, cantidad FROM gol_partido WHERE fk_partido_id = ?",
+        [id],
+      );
+      return { ...rows[0], goleadores };
     } else {
       const p = store.partidos.find((part) => part.id === id);
       if (!p) throw new AppError("Partido no encontrado", 404);
@@ -285,9 +290,9 @@ export class PartidosService {
           409,
         );
       }
-      if (inicioTurno(partido.fecha, partido.hora) > Date.now()) {
+      if (inicioTurno(partido.fecha, partido.hora) + 60 * 60 * 1000 > Date.now()) {
         throw new AppError(
-          "El partido todavía no comenzó. No se puede cargar el resultado.",
+          "El partido todavía no terminó. El resultado se carga una hora después de su inicio.",
           409,
         );
       }
@@ -338,6 +343,21 @@ export class PartidosService {
         if (!jugadores.length) {
           throw new AppError(
             "Una tarjeta refiere a un jugador que no integra ese equipo.",
+            400,
+          );
+        }
+      }
+
+      // Un jugador recibe como máximo dos amarillas y una roja por partido.
+      const porJugador = new Map<number, { amarillas: number; rojas: number }>();
+      for (const t of tarjetas) {
+        const c = porJugador.get(t.jugadorId) ?? { amarillas: 0, rojas: 0 };
+        if (t.tipo === "ROJA") c.rojas++;
+        else c.amarillas++;
+        porJugador.set(t.jugadorId, c);
+        if (c.amarillas > 2 || c.rojas > 1) {
+          throw new AppError(
+            "Un jugador puede recibir hasta dos amarillas y una roja por partido.",
             400,
           );
         }
