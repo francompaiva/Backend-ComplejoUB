@@ -1,12 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
+
+// Almacén en memoria de uso exclusivo para las pruebas automatizadas (npm test).
 
 const INITIAL_SEED_PASSWORD =
   process.env.INITIAL_SEED_PASSWORD ||
   process.env.ADMIN_INITIAL_PASSWORD ||
-  'DevSeed_Ub2026!';
+  randomUUID();
 
 // Hash generado dinámicamente en tiempo de ejecución para evitar secretos estáticos en el repositorio
 const dynamicSeedHash = bcrypt.hashSync(INITIAL_SEED_PASSWORD, 10);
+
+// Fechas relativas a hoy para que las pruebas no caduquen.
+const enDias = (n: number) => new Date(Date.now() - 3 * 3600000 + n * 86400000).toISOString().slice(0, 10);
 
 export interface UsuarioModel {
   id: number;
@@ -65,6 +71,7 @@ export interface TorneoModel {
   fecha_fin: string | null;
   estado: 'INSCRIPCION_ABIERTA' | 'EN_CURSO' | 'FINALIZADO' | 'CANCELADO';
   reglamento?: string;
+  premio?: string | null;
 }
 
 export interface EquipoModel {
@@ -391,8 +398,8 @@ export class InMemoryStore {
       max_equipos: 8,
       min_jugadores_equipo: 2,
       max_jugadores_equipo: 4,
-      fecha_inicio: '2026-11-01',
-      fecha_fin: '2026-12-10',
+      fecha_inicio: enDias(20),
+      fecha_fin: enDias(60),
       estado: 'INSCRIPCION_ABIERTA',
       reglamento: 'Partidos al mejor de 3 sets.',
     },
@@ -405,8 +412,8 @@ export class InMemoryStore {
       max_equipos: 8,
       min_jugadores_equipo: 5,
       max_jugadores_equipo: 10,
-      fecha_inicio: '2026-11-20',
-      fecha_fin: '2026-12-30',
+      fecha_inicio: enDias(20),
+      fecha_fin: enDias(60),
       estado: 'INSCRIPCION_ABIERTA',
       reglamento: 'Fútbol 5 sintético con árbitro oficial. Modalidad liga todos contra todos.',
     },

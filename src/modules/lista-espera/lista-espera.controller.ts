@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { validarId } from '../../utils/fechas.js';
 import { listaEsperaService } from './lista-espera.service.js';
 
 export class ListaEsperaController {
@@ -24,7 +25,7 @@ export class ListaEsperaController {
 
   async cancelar(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id);
       const userId = req.user!.id;
       const result = await listaEsperaService.cancelar(id, userId);
       res.status(200).json({ success: true, data: result });

@@ -2,6 +2,11 @@ import { AppError } from '../../middlewares/error.middleware.js';
 import { isDbConnected, getPool } from '../../config/database.js';
 import { store, EquipoModel, EquipoJugadorModel } from '../../config/in-memory-store.js';
 import { torneosService } from '../torneos/torneos.service.js';
+import { partidosService } from '../partidos/partidos.service.js';
+import { enTransaccion } from '../../utils/transaccion.js';
+import { auditar, notificar } from '../../utils/notificar.js';
+import { esRolAdmin } from '../../utils/roles.js';
+import { hoyArgentina, soloFecha } from '../../utils/fechas.js';
 
 export interface InscribirEquipoDTO {
   torneoId: number;
@@ -11,7 +16,8 @@ export interface InscribirEquipoDTO {
 }
 
 export interface InvitarJugadorDTO {
-  emailUsuario: string;
+  emailUsuario?: string;
+  dni?: string;
   dorsal?: number;
 }
 
@@ -20,6 +26,29 @@ export function getPosicionesValidas(deporte?: string): string[] {
   if (dep.includes('padel') || dep.includes('pádel')) return ['Drive', 'Revés'];
   if (dep.includes('tenis')) return ['Single', 'Dobles', 'Drive', 'Revés'];
   return ['Arquero', 'Defensor', 'Mediocampista', 'Delantero'];
+}
+
+/** Una suspensión solo impide participar mientras no haya vencido. */
+function estaSuspendido(u: any): boolean {
+  return u.estado_cuenta === 'Suspendida' && (!u.suspension_hasta || new Date(u.suspension_hasta) > new Date());
+}
+
+/** Oculta DNI, correo y teléfono a quien no administra el complejo. */
+export function ocultarDatosPersonales(equipo: any, rol?: string): any {
+  if (esRolAdmin(rol)) return equipo;
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { capitan_email, ...resto } = equipo;
+  return {
+    ...resto,
+    jugadores: (equipo.jugadores ?? []).map((j: any) => ({
+      fk_equipo_id: j.fk_equipo_id,
+      fk_usuario_id: j.fk_usuario_id,
+      nombre: j.nombre,
+      dorsal: j.dorsal,
+      es_capitan: j.es_capitan,
+      estado_invitacion: j.estado_invitacion,
+    })),
+  };
 }
 
 export class EquiposService {
@@ -41,17 +70,26 @@ export class EquiposService {
       const [rows]: any = await pool.query(query, params);
 
       // Enriquecer cada equipo con su nómina completa de jugadores
-      for (const eq of rows) {
+      // en una única consulta para todos los equipos
+      const porEquipo = new Map<number, any[]>();
+      if (rows.length > 0) {
         const [jugadores]: any = await pool.query(
           `SELECT ej.*, u.nombre, u.email, u.telefono, u.dni, u.posicion_preferida
            FROM equipo_jugador ej
            JOIN usuario u ON ej.fk_usuario_id = u.id
-           WHERE ej.fk_equipo_id = ?
+           WHERE ej.fk_equipo_id IN (?) AND ej.estado_invitacion <> 'RECHAZADA'
            ORDER BY ej.es_capitan DESC, ej.dorsal ASC`,
-          [eq.id]
+          [rows.map((eq: any) => eq.id)]
         );
-        eq.jugadores = jugadores || [];
-        eq.playersCount = (jugadores || []).length;
+        for (const j of jugadores) {
+          const lista = porEquipo.get(j.fk_equipo_id) ?? [];
+          lista.push(j);
+          porEquipo.set(j.fk_equipo_id, lista);
+        }
+      }
+      for (const eq of rows) {
+        eq.jugadores = porEquipo.get(eq.id) ?? [];
+        eq.playersCount = eq.jugadores.length;
       }
 
       return rows;
@@ -91,7 +129,7 @@ export class EquiposService {
     if (isDbConnected()) {
       const pool = getPool()!;
       const [rows]: any = await pool.query(
-        `SELECT e.*, t.nombre as torneo_nombre, t.deporte, t.min_jugadores_equipo, t.max_jugadores_equipo, u.nombre as capitan_nombre
+        `SELECT e.*, t.nombre as torneo_nombre, t.deporte, t.estado as torneo_estado, t.min_jugadores_equipo, t.max_jugadores_equipo, u.nombre as capitan_nombre
          FROM equipo e
          JOIN torneo t ON e.fk_torneo_id = t.id
          JOIN usuario u ON e.fk_capitan_id = u.id
@@ -155,6 +193,9 @@ export class EquiposService {
     if (!torneoId || !nombreEquipo) {
       throw new AppError('Torneo y nombre del equipo son requeridos', 400);
     }
+    if (nombreEquipo.length > 100) {
+      throw new AppError('El nombre del equipo admite hasta 100 caracteres', 400);
+    }
 
     const torneo = await torneosService.getById(torneoId);
     const estadoNorm = (torneo.estado || '').toUpperCase().replace(/\s+/g, '_');
@@ -166,24 +207,12 @@ export class EquiposService {
 
     // Evitar inscripciones cuando el torneo ya comenzó o terminó.
     // Usamos la fecha de Argentina para no depender del horario del servidor.
-    const hoyArgentina = new Intl.DateTimeFormat('sv-SE', {
-      timeZone: 'America/Argentina/Buenos_Aires',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit'
-    }).format(new Date());
-
-    const soloFecha = (valor: unknown): string => {
-      if (valor instanceof Date) {
-        return valor.toISOString().slice(0, 10);
-      }
-      return valor ? String(valor).slice(0, 10) : '';
-    };
+    const hoy = hoyArgentina();
 
     const inicio = soloFecha(torneo.fecha_inicio);
     const fin = soloFecha(torneo.fecha_fin);
 
-    if ((inicio && hoyArgentina >= inicio) || (fin && hoyArgentina > fin)) {
+    if ((inicio && hoy >= inicio) || (fin && hoy > fin)) {
       throw new AppError(
         'No se puede inscribir un equipo en un torneo que ya comenzó o finalizó',
         400
@@ -201,7 +230,7 @@ export class EquiposService {
     let capitanUser: any = null;
     if (isDbConnected()) {
       const pool = getPool()!;
-      const [capRows]: any = await pool.query('SELECT id, nombre, email, dni, rol, estado_cuenta FROM usuario WHERE id = ?', [capitanId]);
+      const [capRows]: any = await pool.query('SELECT id, nombre, email, dni, rol, estado_cuenta, suspension_hasta FROM usuario WHERE id = ?', [capitanId]);
       if (!capRows || capRows.length === 0) throw new AppError('Capitán no encontrado en el sistema', 404);
       capitanUser = capRows[0];
     } else {
@@ -213,7 +242,7 @@ export class EquiposService {
       throw new AppError('Un usuario con rol Árbitro no puede inscribir equipos ni participar en torneos', 403);
     }
 
-    if (capitanUser.estado_cuenta === 'Suspendida') {
+    if (estaSuspendido(capitanUser)) {
       throw new AppError('Tu cuenta se encuentra suspendida temporalmente por acumulación de inasistencias o sanciones.', 403);
     }
 
@@ -259,7 +288,7 @@ export class EquiposService {
         if (isDbConnected()) {
           const pool = getPool()!;
           const [uRows]: any = await pool.query(
-            'SELECT id, nombre, email, dni, rol, estado_cuenta FROM usuario WHERE REPLACE(REPLACE(dni, ".", ""), " ", "") = ?',
+            'SELECT id, nombre, email, dni, rol, estado_cuenta, suspension_hasta FROM usuario WHERE REPLACE(REPLACE(dni, ".", ""), " ", "") = ?',
             [dni]
           );
           if (uRows && uRows.length > 0) regUser = uRows[0];
@@ -281,7 +310,7 @@ export class EquiposService {
           );
         }
 
-        if (regUser.estado_cuenta === 'Suspendida') {
+        if (estaSuspendido(regUser)) {
           throw new AppError(
             `El jugador ${regUser.nombre} (DNI ${dni}) posee su cuenta suspendida por acumulación de inasistencias o sanciones y no puede ser inscripto.`,
             400
@@ -295,7 +324,7 @@ export class EquiposService {
       }
 
       // Verificar que no haya DNIs duplicados en la nómina presentada
-      const dnisPresentados = rawPlayerList.map(p => String(p.dni || p.documento || '').trim());
+      const dnisPresentados = rawPlayerList.map(p => String(p.dni || p.documento || '').replace(/\D/g, ''));
       if (new Set(dnisPresentados).size !== dnisPresentados.length) {
         throw new AppError('Existen jugadores con números de DNI duplicados dentro del mismo plantel', 400);
       }
@@ -305,14 +334,8 @@ export class EquiposService {
     const teammates: any[] = [];
     if (Array.isArray(rawPlayerList)) {
       for (const p of rawPlayerList) {
-        const pDni = String(p.dni || p.documento || '').trim();
-        const isCap = Boolean(
-          p.isCaptain ||
-          p.id === 'capitan-1' ||
-          (capDni && pDni === capDni) ||
-          p.id === capitanId ||
-          p.usuarioId === capitanId
-        );
+        // El capitán se reconoce por su cuenta, nunca por lo que declare el cliente.
+        const isCap = p.usuarioId === capitanId;
         if (!isCap) {
           teammates.push(p);
         }
@@ -351,7 +374,7 @@ export class EquiposService {
         const p = teammates[i];
         const dni = String(p.dni || p.documento || '').replace(/\D/g, '').trim();
         const [uRows]: any = await pool.query(
-          'SELECT id, nombre, email, dni, rol, estado_cuenta FROM usuario WHERE REPLACE(REPLACE(dni, ".", ""), " ", "") = ?',
+          'SELECT id, nombre, email, dni, rol, estado_cuenta, suspension_hasta FROM usuario WHERE REPLACE(REPLACE(dni, ".", ""), " ", "") = ?',
           [dni]
         );
         if (!uRows || uRows.length === 0) {
@@ -367,7 +390,7 @@ export class EquiposService {
             403
           );
         }
-        if (playerUser.estado_cuenta === 'Suspendida') {
+        if (estaSuspendido(playerUser)) {
           throw new AppError(
             `El jugador "${playerUser.nombre}" (DNI: ${dni}) tiene su cuenta suspendida y no puede ser inscripto en el torneo.`,
             400
@@ -385,13 +408,19 @@ export class EquiposService {
       }
 
       // 2. Ejecutar inserción en transacción MySQL atómica
-      const connection = await pool.getConnection();
-      try {
-        await connection.beginTransaction();
+      const equipoId = await enTransaccion(async (connection) => {
+        // Bloquear el torneo ordena las inscripciones simultáneas y evita exceder el cupo
+        const [tRows]: any = await connection.query(
+          'SELECT estado, max_equipos, nombre FROM torneo WHERE id = ? FOR UPDATE',
+          [torneoId]
+        );
+        if (!tRows.length || tRows[0].estado !== 'INSCRIPCION_ABIERTA') {
+          throw new AppError('Las inscripciones para este torneo ya no se encuentran abiertas', 400);
+        }
 
         // Verificar nombre único en el torneo bajo bloqueo
         const [existingName]: any = await connection.query(
-          'SELECT id FROM equipo WHERE fk_torneo_id = ? AND LOWER(nombre) = LOWER(?) FOR UPDATE',
+          'SELECT id FROM equipo WHERE fk_torneo_id = ? AND LOWER(nombre) = LOWER(?)',
           [torneoId, nombreEquipo]
         );
         if (existingName && existingName.length > 0) {
@@ -400,10 +429,10 @@ export class EquiposService {
 
         // Re-verificar cupo máximo bajo bloqueo
         const [countRows]: any = await connection.query(
-          'SELECT COUNT(*) as cnt FROM equipo WHERE fk_torneo_id = ? FOR UPDATE',
+          'SELECT COUNT(*) as cnt FROM equipo WHERE fk_torneo_id = ?',
           [torneoId]
         );
-        if (countRows[0].cnt >= torneo.max_equipos) {
+        if (countRows[0].cnt >= tRows[0].max_equipos) {
           throw new AppError(`El cupo máximo de equipos (${torneo.max_equipos}) ya fue alcanzado`, 400);
         }
 
@@ -418,39 +447,47 @@ export class EquiposService {
           'INSERT INTO equipo (fk_torneo_id, fk_capitan_id, nombre, inscripcion_pagada) VALUES (?, ?, ?, true)',
           [torneoId, capitanId, nombreEquipo]
         );
-        const equipoId = res.insertId;
+        const nuevoId = res.insertId;
 
         // Registrar al capitán automáticamente en la nómina (dorsal 10 por defecto, capitán = true)
         await connection.query(
           'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, 10, true, "ACEPTADA", NOW())',
-          [equipoId, capitanId]
+          [nuevoId, capitanId]
         );
 
-        // Registrar a todos los jugadores del plantel en equipo_jugador
+        // Los compañeros quedan invitados: se suman al plantel recién cuando aceptan (RF-14 / RF-15)
         for (let i = 0; i < resolvedTeammates.length; i++) {
           const t = resolvedTeammates[i];
           const defaultDorsal = (i + 1 === 10) ? 11 : (i + 1);
           const dorsal = t.dorsal || defaultDorsal;
           await connection.query(
-            'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, ?, false, "ACEPTADA", NOW())',
-            [equipoId, t.user.id, dorsal]
+            'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, ?, false, "PENDIENTE", NULL)',
+            [nuevoId, t.user.id, dorsal]
           );
         }
+        await notificar(
+          connection,
+          resolvedTeammates.map((t) => t.user.id),
+          'Invitación a Equipo',
+          `${capitanUser.nombre} te invitó a sumarte a ${nombreEquipo} en ${tRows[0].nombre}. Aceptá o rechazá la invitación desde Mi Perfil y Equipos.`,
+          'InvitacionEquipo'
+        );
+        await notificar(
+          connection,
+          [capitanId],
+          'Equipo Inscripto',
+          `${nombreEquipo} quedó inscripto en ${tRows[0].nombre}. Inscripción abonada: $${Number(torneo.costo_inscripcion).toLocaleString('es-AR')}.`,
+          'TorneoInscripcion'
+        );
 
         // Auditoría
         await connection.query(
           'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "INSCRIBIR_EQUIPO", "equipo", ?, ?)',
-          [capitanId, equipoId, JSON.stringify({ torneoId, nombreEquipo, jugadoresCount: totalSquad })]
+          [capitanId, nuevoId, JSON.stringify({ torneoId, nombreEquipo, jugadoresCount: totalSquad })]
         );
-
-        await connection.commit();
-        return this.getById(equipoId);
-      } catch (txErr) {
-        await connection.rollback();
-        throw txErr;
-      } finally {
-        connection.release();
-      }
+        return nuevoId as number;
+      });
+      return this.getById(equipoId);
     } else {
       // 1. Validar existencia y disponibilidad de cada compañero en store
       const resolvedTeammates: Array<{ user: any; dni: string; position: string; dorsal?: number }> = [];
@@ -464,7 +501,7 @@ export class EquiposService {
             400
           );
         }
-        if (playerUser.estado_cuenta === 'Suspendida') {
+        if (estaSuspendido(playerUser)) {
           throw new AppError(
             `El jugador "${playerUser.nombre}" (DNI: ${dni}) tiene su cuenta suspendida y no puede ser inscripto en el torneo.`,
             400
@@ -526,7 +563,7 @@ export class EquiposService {
           fk_usuario_id: t.user.id,
           dorsal,
           es_capitan: false,
-          estado_invitacion: 'ACEPTADA',
+          estado_invitacion: 'PENDIENTE',
           fecha_alta: new Date().toISOString(),
           fecha_respuesta: new Date().toISOString(),
         });
@@ -552,14 +589,25 @@ export class EquiposService {
    * RF-16: Evita que el invitado participe en más de un equipo en el mismo torneo
    */
   async invitarJugador(equipoId: number, capitanId: number, data: InvitarJugadorDTO) {
-    const { emailUsuario, dorsal } = data;
+    const emailUsuario = String(data.emailUsuario ?? '').trim();
+    const dniUsuario = String(data.dni ?? '').replace(/\D/g, '');
+    if (!emailUsuario && !dniUsuario) throw new AppError('Indicá el DNI o el correo del jugador', 400);
+    const dorsal = data.dorsal === undefined || data.dorsal === null ? null : Number(data.dorsal);
+    if (dorsal !== null && (!Number.isInteger(dorsal) || dorsal < 1 || dorsal > 99)) {
+      throw new AppError('El dorsal debe ser un número entre 1 y 99', 400);
+    }
     const equipo = await this.getById(equipoId);
 
     if (equipo.fk_capitan_id !== capitanId) {
       throw new AppError('Solo el capitán del equipo puede enviar invitaciones', 403);
     }
 
-    if (equipo.jugadores.length >= equipo.max_jugadores_equipo) {
+    if (equipo.torneo_estado && equipo.torneo_estado !== 'INSCRIPCION_ABIERTA') {
+      throw new AppError('El plantel ya no puede modificarse: las inscripciones del torneo están cerradas', 409);
+    }
+
+    const activos = equipo.jugadores.filter((j: any) => j.estado_invitacion !== 'RECHAZADA');
+    if (activos.length >= equipo.max_jugadores_equipo) {
       throw new AppError(`Se alcanzó el límite máximo de ${equipo.max_jugadores_equipo} jugadores para este deporte`, 400);
     }
 
@@ -567,8 +615,11 @@ export class EquiposService {
     let invitedUser: any = null;
     if (isDbConnected()) {
       const pool = getPool()!;
-      const [uRows]: any = await pool.query('SELECT id, nombre, email, rol FROM usuario WHERE email = ?', [emailUsuario]);
-      if (!uRows || uRows.length === 0) throw new AppError(`No se encontró ningún usuario con el correo ${emailUsuario}`, 404);
+      const campos = 'SELECT id, nombre, email, rol, estado_cuenta, suspension_hasta FROM usuario WHERE ';
+      const [uRows]: any = dniUsuario
+        ? await pool.query(`${campos} REPLACE(REPLACE(dni, '.', ''), ' ', '') = ?`, [dniUsuario])
+        : await pool.query(`${campos} email = ?`, [emailUsuario]);
+      if (!uRows || uRows.length === 0) throw new AppError('No se encontró ningún usuario registrado con esos datos', 404);
       invitedUser = uRows[0];
     } else {
       invitedUser = store.usuarios.find(u => u.email.toLowerCase() === emailUsuario.toLowerCase());
@@ -579,28 +630,57 @@ export class EquiposService {
       throw new AppError('Un usuario con rol Árbitro no puede ser invitado ni formar parte de un equipo en torneos', 403);
     }
 
+    if (esRolAdmin(invitedUser.rol)) {
+      throw new AppError('Las cuentas de administración no participan de torneos', 403);
+    }
+    if (estaSuspendido(invitedUser)) {
+      throw new AppError('El jugador tiene su cuenta suspendida', 409);
+    }
+
     // RF-16: Verificar que no esté en otro equipo del mismo torneo
     await this.validarNoParticipaEnTorneo(invitedUser.id, equipo.fk_torneo_id);
 
     if (isDbConnected()) {
-      const pool = getPool()!;
-      // Verificar si ya tiene invitación en este equipo
-      const [existing]: any = await pool.query('SELECT * FROM equipo_jugador WHERE fk_equipo_id = ? AND fk_usuario_id = ?', [equipoId, invitedUser.id]);
-      if (existing && existing.length > 0) {
-        throw new AppError('El jugador ya forma parte o tiene una invitación pendiente en este equipo', 400);
-      }
+      await enTransaccion(async (conn) => {
+        const [tRows]: any = await conn.query('SELECT estado FROM torneo WHERE id = ? FOR UPDATE', [equipo.fk_torneo_id]);
+        if (tRows[0]?.estado !== 'INSCRIPCION_ABIERTA') {
+          throw new AppError('Las inscripciones del torneo están cerradas', 409);
+        }
+        const [cupo]: any = await conn.query(
+          "SELECT COUNT(*) AS cnt FROM equipo_jugador WHERE fk_equipo_id = ? AND estado_invitacion <> 'RECHAZADA'",
+          [equipoId]
+        );
+        if (Number(cupo[0].cnt) >= equipo.max_jugadores_equipo) {
+          throw new AppError(`Se alcanzó el límite máximo de ${equipo.max_jugadores_equipo} jugadores para este deporte`, 400);
+        }
+        await this.validarNoParticipaEnTorneoDb(conn, invitedUser.id, equipo.fk_torneo_id, invitedUser.nombre);
 
-      await pool.query(
-        'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion) VALUES (?, ?, ?, false, "PENDIENTE")',
-        [equipoId, invitedUser.id, dorsal || null]
-      );
+        // Un jugador que rechazó antes puede volver a ser invitado
+        const [existing]: any = await conn.query(
+          'SELECT estado_invitacion FROM equipo_jugador WHERE fk_equipo_id = ? AND fk_usuario_id = ?',
+          [equipoId, invitedUser.id]
+        );
+        if (existing.length > 0) {
+          await conn.query(
+            "UPDATE equipo_jugador SET estado_invitacion = 'PENDIENTE', fecha_respuesta = NULL, dorsal = COALESCE(?, dorsal) WHERE fk_equipo_id = ? AND fk_usuario_id = ?",
+            [dorsal, equipoId, invitedUser.id]
+          );
+        } else {
+          await conn.query(
+            "INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion) VALUES (?, ?, ?, false, 'PENDIENTE')",
+            [equipoId, invitedUser.id, dorsal]
+          );
+        }
 
-      // Notificación RF-23
-      await pool.query(
-        `INSERT INTO notificacion (fk_usuario_id, titulo, mensaje, tipo)
-         VALUES (?, 'Invitación a Equipo', ?, 'InvitacionEquipo')`,
-        [invitedUser.id, `El capitán de ${equipo.nombre} te ha invitado a sumarte al plantel para el torneo ${equipo.torneo_nombre}.`]
-      );
+        // Notificación RF-23
+        await notificar(
+          conn,
+          [invitedUser.id],
+          'Invitación a Equipo',
+          `El capitán de ${equipo.nombre} te invitó a sumarte al plantel para el torneo ${equipo.torneo_nombre}.`,
+          'InvitacionEquipo'
+        );
+      });
     } else {
       const existing = store.equipoJugadores.find(ej => ej.fk_equipo_id === equipoId && ej.fk_usuario_id === invitedUser.id);
       if (existing) {
@@ -610,7 +690,7 @@ export class EquiposService {
       store.equipoJugadores.push({
         fk_equipo_id: equipoId,
         fk_usuario_id: invitedUser.id,
-        dorsal: dorsal || null,
+        dorsal,
         es_capitan: false,
         estado_invitacion: 'PENDIENTE',
         fecha_alta: new Date().toISOString(),
@@ -627,7 +707,7 @@ export class EquiposService {
       });
     }
 
-    return { message: `Invitación enviada con éxito a ${invitedUser.nombre} (${emailUsuario})` };
+    return { message: `Invitación enviada con éxito a ${invitedUser.nombre}` };
   }
 
   /**
@@ -682,7 +762,7 @@ export class EquiposService {
       const pool = getPool()!;
       const [rows]: any = await pool.query(
         `SELECT e.id as equipo_id, e.nombre as equipo_nombre, e.fk_torneo_id as torneo_id,
-                t.nombre as torneo_nombre, t.deporte, t.estado as torneo_estado,
+                t.nombre as torneo_nombre, t.deporte, t.estado as torneo_estado, t.min_jugadores_equipo, t.max_jugadores_equipo,
                 ej.es_capitan, ej.dorsal, ej.estado_invitacion, ej.fecha_alta,
                 u.nombre as capitan_nombre, u.email as capitan_email
          FROM equipo_jugador ej
@@ -693,6 +773,17 @@ export class EquiposService {
          ORDER BY ej.fecha_alta DESC`,
         [usuarioId]
       );
+      // El capitán ve el estado de cada invitación de su plantel
+      for (const eq of rows) {
+        if (!eq.es_capitan) continue;
+        const [plantel]: any = await pool.query(
+          `SELECT u.id, u.nombre, ej.dorsal, ej.es_capitan, ej.estado_invitacion
+           FROM equipo_jugador ej JOIN usuario u ON u.id = ej.fk_usuario_id
+           WHERE ej.fk_equipo_id = ? ORDER BY ej.es_capitan DESC, u.nombre`,
+          [eq.equipo_id]
+        );
+        eq.plantel = plantel;
+      }
       return rows;
     } else {
       const memberships = store.equipoJugadores.filter(
@@ -724,7 +815,10 @@ export class EquiposService {
    * RF-15: Aceptación o rechazo de invitaciones por el jugador
    */
   async responderInvitacion(equipoId: number, usuarioId: number, respuesta: 'ACEPTADA' | 'RECHAZADA') {
-    const cleanRespuesta: 'ACEPTADA' | 'RECHAZADA' = (respuesta || '').toUpperCase().includes('ACEP') ? 'ACEPTADA' : 'RECHAZADA';
+    const cleanRespuesta = String(respuesta || '').toUpperCase() as 'ACEPTADA' | 'RECHAZADA';
+    if (cleanRespuesta !== 'ACEPTADA' && cleanRespuesta !== 'RECHAZADA') {
+      throw new AppError('La respuesta debe ser ACEPTADA o RECHAZADA', 400);
+    }
 
     if (isDbConnected()) {
       const pool = getPool()!;
@@ -733,20 +827,39 @@ export class EquiposService {
         throw new AppError('Un usuario con rol Árbitro no puede participar en torneos', 403);
       }
 
-      const [rows]: any = await pool.query('SELECT * FROM equipo_jugador WHERE fk_equipo_id = ? AND fk_usuario_id = ?', [equipoId, usuarioId]);
-      if (!rows || rows.length === 0) throw new AppError('Invitación no encontrada', 404);
+      await enTransaccion(async (conn) => {
+        const [eq]: any = await conn.query(
+          `SELECT e.nombre, e.fk_capitan_id, e.fk_torneo_id, t.estado, t.max_jugadores_equipo, u.nombre AS jugador
+           FROM equipo e JOIN torneo t ON t.id = e.fk_torneo_id JOIN usuario u ON u.id = ?
+           WHERE e.id = ? FOR UPDATE`,
+          [usuarioId, equipoId]
+        );
+        const [rows]: any = await conn.query(
+          'SELECT estado_invitacion FROM equipo_jugador WHERE fk_equipo_id = ? AND fk_usuario_id = ? FOR UPDATE',
+          [equipoId, usuarioId]
+        );
+        if (!eq.length || !rows.length) throw new AppError('Invitación no encontrada', 404);
+        if (rows[0].estado_invitacion !== 'PENDIENTE') throw new AppError('Esta invitación ya fue respondida', 409);
 
-      if (cleanRespuesta === 'ACEPTADA') {
-        const [eqRows]: any = await pool.query('SELECT fk_torneo_id FROM equipo WHERE id = ?', [equipoId]);
-        if (eqRows && eqRows.length > 0) {
-          await this.validarNoParticipaEnTorneo(usuarioId, eqRows[0].fk_torneo_id);
+        if (cleanRespuesta === 'ACEPTADA') {
+          if (eq[0].estado !== 'INSCRIPCION_ABIERTA') {
+            throw new AppError('Las inscripciones del torneo ya cerraron', 409);
+          }
+          await this.validarNoParticipaEnTorneoDb(conn, usuarioId, eq[0].fk_torneo_id, eq[0].jugador, undefined, equipoId);
         }
-      }
 
-      await pool.query(
-        'UPDATE equipo_jugador SET estado_invitacion = ?, fecha_respuesta = NOW() WHERE fk_equipo_id = ? AND fk_usuario_id = ?',
-        [cleanRespuesta, equipoId, usuarioId]
-      );
+        await conn.query(
+          'UPDATE equipo_jugador SET estado_invitacion = ?, fecha_respuesta = NOW() WHERE fk_equipo_id = ? AND fk_usuario_id = ?',
+          [cleanRespuesta, equipoId, usuarioId]
+        );
+        await notificar(
+          conn,
+          [eq[0].fk_capitan_id],
+          cleanRespuesta === 'ACEPTADA' ? 'Invitación Aceptada' : 'Invitación Rechazada',
+          `${eq[0].jugador} ${cleanRespuesta === 'ACEPTADA' ? 'aceptó' : 'rechazó'} sumarse a ${eq[0].nombre}.`,
+          'InvitacionEquipo'
+        );
+      });
     } else {
       const userObj = store.usuarios.find(u => u.id === usuarioId);
       if (userObj && userObj.rol === 'Arbitro') {
@@ -755,11 +868,12 @@ export class EquiposService {
 
       const item = store.equipoJugadores.find(ej => ej.fk_equipo_id === equipoId && ej.fk_usuario_id === usuarioId);
       if (!item) throw new AppError('Invitación no encontrada', 404);
+      if (item.estado_invitacion !== 'PENDIENTE') throw new AppError('Esta invitación ya fue respondida', 409);
 
       if (cleanRespuesta === 'ACEPTADA') {
         const eq = store.equipos.find(e => e.id === equipoId);
         if (eq) {
-          await this.validarNoParticipaEnTorneo(usuarioId, eq.fk_torneo_id);
+          await this.validarNoParticipaEnTorneo(usuarioId, eq.fk_torneo_id, undefined, undefined, equipoId);
         }
       }
 
@@ -773,7 +887,7 @@ export class EquiposService {
   /**
    * RF-16: Control de participación: Un jugador no puede estar en dos equipos del mismo torneo
    */
-  async validarNoParticipaEnTorneo(usuarioId: number, torneoId: number, nombre?: string, dni?: string) {
+  async validarNoParticipaEnTorneo(usuarioId: number, torneoId: number, nombre?: string, dni?: string, equipoExcluido = 0) {
     const ident = nombre ? (dni ? `"${nombre}" (DNI: ${dni})` : `"${nombre}"`) : 'El jugador';
     if (isDbConnected()) {
       const pool = getPool()!;
@@ -781,47 +895,151 @@ export class EquiposService {
         `SELECT e.nombre as equipo_nombre
          FROM equipo_jugador ej
          JOIN equipo e ON ej.fk_equipo_id = e.id
-         WHERE ej.fk_usuario_id = ? AND e.fk_torneo_id = ? AND ej.estado_invitacion = 'ACEPTADA'`,
-        [usuarioId, torneoId]
+         WHERE ej.fk_usuario_id = ? AND e.fk_torneo_id = ? AND ej.estado_invitacion IN ('ACEPTADA', 'PENDIENTE') AND e.id <> ?`,
+        [usuarioId, torneoId, equipoExcluido]
       );
       if (rows && rows.length > 0) {
         throw new AppError(
-          `El jugador ${ident} ya se encuentra inscripto en el equipo '${rows[0].equipo_nombre}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
+          `El jugador ${ident} ya se encuentra inscripto o invitado en el equipo '${rows[0].equipo_nombre}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
           409
         );
       }
     } else {
       const part = store.equipoJugadores.find(ej => {
-        if (ej.fk_usuario_id !== usuarioId || ej.estado_invitacion !== 'ACEPTADA') return false;
+        if (ej.fk_usuario_id !== usuarioId || ej.estado_invitacion === 'RECHAZADA' || ej.fk_equipo_id === equipoExcluido) return false;
         const eq = store.equipos.find(e => e.id === ej.fk_equipo_id);
         return eq && eq.fk_torneo_id === torneoId;
       });
       if (part) {
         const eq = store.equipos.find(e => e.id === part.fk_equipo_id);
         throw new AppError(
-          `El jugador ${ident} ya se encuentra inscripto en el equipo '${eq?.nombre}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
+          `El jugador ${ident} ya se encuentra inscripto o invitado en el equipo '${eq?.nombre}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
           409
         );
       }
     }
   }
 
-  private async validarNoParticipaEnTorneoDb(conn: any, usuarioId: number, torneoId: number, nombre?: string, dni?: string) {
+  private async validarNoParticipaEnTorneoDb(conn: any, usuarioId: number, torneoId: number, nombre?: string, dni?: string, equipoExcluido = 0) {
     const ident = nombre ? (dni ? `"${nombre}" (DNI: ${dni})` : `"${nombre}"`) : 'El jugador';
     const [rows]: any = await conn.query(
       `SELECT e.nombre as equipo_nombre
        FROM equipo_jugador ej
        JOIN equipo e ON ej.fk_equipo_id = e.id
-       WHERE ej.fk_usuario_id = ? AND e.fk_torneo_id = ? AND ej.estado_invitacion = 'ACEPTADA'
-       FOR UPDATE`,
-      [usuarioId, torneoId]
+       WHERE ej.fk_usuario_id = ? AND e.fk_torneo_id = ? AND ej.estado_invitacion IN ('ACEPTADA', 'PENDIENTE') AND e.id <> ?`,
+      [usuarioId, torneoId, equipoExcluido]
     );
     if (rows && rows.length > 0) {
       throw new AppError(
-        `El jugador ${ident} ya se encuentra inscripto en el equipo '${rows[0].equipo_nombre}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
+        `El jugador ${ident} ya se encuentra inscripto o invitado en el equipo '${rows[0].equipo_nombre}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
         409
       );
     }
+  }
+
+  /**
+   * RF-05 / RF-20: Penalización de puntos a un equipo. El valor indicado reemplaza al anterior.
+   */
+  async penalizar(equipoId: number, adminId: number, puntos: unknown, motivo: unknown) {
+    const total = Number(puntos);
+    if (!Number.isInteger(total) || total < 0 || total > 50) {
+      throw new AppError('La penalización debe ser un número entero entre 0 y 50', 400);
+    }
+    const texto = typeof motivo === 'string' ? motivo.trim() : '';
+    if (texto.length < 3 || texto.length > 300) {
+      throw new AppError('Indicá el motivo de la penalización (3 a 300 caracteres)', 400);
+    }
+    await enTransaccion(async (conn) => {
+      const [rows]: any = await conn.query(
+        `SELECT e.*, t.nombre AS torneo_nombre, t.estado AS torneo_estado
+         FROM equipo e JOIN torneo t ON t.id = e.fk_torneo_id WHERE e.id = ? FOR UPDATE`,
+        [equipoId]
+      );
+      if (!rows.length) throw new AppError('Equipo no encontrado', 404);
+      const equipo = rows[0];
+      if (equipo.torneo_estado === 'CANCELADO') throw new AppError('El torneo fue cancelado', 409);
+
+      await conn.query('UPDATE equipo SET puntos_penalizacion = ? WHERE id = ?', [total, equipoId]);
+      await partidosService.recalcularPosicionesDirecto(Number(equipo.fk_torneo_id), conn);
+      await conn.query(
+        `INSERT INTO sancion (fk_usuario_id, fk_partido_id, tipo_sancion, descripcion, fecha_sancion, fk_creado_por_id)
+         VALUES (?, NULL, 'Penalización de puntos', ?, NOW(), ?)`,
+        [equipo.fk_capitan_id, `Equipo ${equipo.nombre} (${equipo.torneo_nombre}): ${total} punto(s) descontados. Motivo: ${texto}`, adminId]
+      );
+      await notificar(
+        conn,
+        [equipo.fk_capitan_id],
+        'Penalización de Equipo',
+        `${equipo.nombre} tiene ${total} punto(s) de penalización en ${equipo.torneo_nombre}. Motivo: ${texto}`,
+        'Sancion'
+      );
+      await auditar(conn, adminId, 'PENALIZAR_EQUIPO', 'equipo', equipoId, {
+        anterior: Number(equipo.puntos_penalizacion),
+        nuevo: total,
+        motivo: texto,
+      });
+    });
+    return this.getById(equipoId);
+  }
+
+  /**
+   * Retiro de un equipo por la administración, antes de generar el fixture
+   */
+  async retirar(equipoId: number, adminId: number) {
+    return enTransaccion(async (conn) => {
+      const [rows]: any = await conn.query(
+        `SELECT e.*, t.nombre AS torneo_nombre, t.estado AS torneo_estado
+         FROM equipo e JOIN torneo t ON t.id = e.fk_torneo_id WHERE e.id = ? FOR UPDATE`,
+        [equipoId]
+      );
+      if (!rows.length) throw new AppError('Equipo no encontrado', 404);
+      const equipo = rows[0];
+      if (equipo.torneo_estado !== 'INSCRIPCION_ABIERTA') {
+        throw new AppError('Solo se puede retirar un equipo antes de generar el fixture', 409);
+      }
+      await notificar(
+        conn,
+        [equipo.fk_capitan_id],
+        'Equipo Retirado',
+        `La administración retiró a ${equipo.nombre} de ${equipo.torneo_nombre}. Se reintegra el costo de inscripción.`,
+        'TorneoInscripcion'
+      );
+      await conn.query('DELETE FROM equipo WHERE id = ?', [equipoId]);
+      await auditar(conn, adminId, 'RETIRAR_EQUIPO', 'equipo', equipoId, { nombre: equipo.nombre, torneo: equipo.torneo_nombre });
+      return { id: equipoId, message: `${equipo.nombre} fue retirado del torneo` };
+    });
+  }
+
+  /**
+   * RF-21: Estadísticas personales del jugador
+   */
+  async getMisEstadisticas(usuarioId: number) {
+    const pool = getPool()!;
+    const [partidos]: any = await pool.query(
+      `SELECT COUNT(*) AS jugados,
+              SUM(IF(p.fk_equipo_local_id = ej.fk_equipo_id, p.goles_local > p.goles_visitante, p.goles_visitante > p.goles_local)) AS ganados
+       FROM equipo_jugador ej
+       JOIN partido p ON ej.fk_equipo_id IN (p.fk_equipo_local_id, p.fk_equipo_visitante_id)
+       WHERE ej.fk_usuario_id = ? AND ej.estado_invitacion = 'ACEPTADA' AND p.estado = 'DISPUTADO' AND p.fk_equipo_visitante_id IS NOT NULL`,
+      [usuarioId]
+    );
+    const [goles]: any = await pool.query(
+      'SELECT COALESCE(SUM(cantidad), 0) AS goles FROM gol_partido WHERE fk_usuario_id = ?',
+      [usuarioId]
+    );
+    const [tarjetas]: any = await pool.query(
+      `SELECT COALESCE(SUM(tipo_sancion = 'Tarjeta Amarilla'), 0) AS amarillas,
+              COALESCE(SUM(tipo_sancion = 'Tarjeta Roja'), 0) AS rojas
+       FROM sancion WHERE fk_usuario_id = ?`,
+      [usuarioId]
+    );
+    return {
+      partidosJugados: Number(partidos[0].jugados),
+      partidosGanados: Number(partidos[0].ganados ?? 0),
+      goles: Number(goles[0].goles),
+      amarillas: Number(tarjetas[0].amarillas),
+      rojas: Number(tarjetas[0].rojas),
+    };
   }
 
   /**
@@ -836,7 +1054,7 @@ export class EquiposService {
     if (isDbConnected()) {
       const pool = getPool()!;
       const [rows]: any = await pool.query(
-        'SELECT id, nombre, email, dni, rol, estado_cuenta FROM usuario WHERE REPLACE(REPLACE(dni, ".", ""), " ", "") = ?',
+        'SELECT id, nombre, email, dni, rol, estado_cuenta, suspension_hasta FROM usuario WHERE REPLACE(REPLACE(dni, ".", ""), " ", "") = ?',
         [cleanDni]
       );
       if (!rows || rows.length === 0) {
@@ -848,7 +1066,7 @@ export class EquiposService {
         nombre: u.nombre,
         dni: u.dni,
         rol: u.rol,
-        estado_cuenta: u.estado_cuenta,
+        estado_cuenta: estaSuspendido(u) ? 'Suspendida' : u.estado_cuenta === 'Suspendida' ? 'Activa' : u.estado_cuenta,
       };
     } else {
       const u = store.usuarios.find(user => user.dni && String(user.dni).replace(/\D/g, '') === cleanDni);

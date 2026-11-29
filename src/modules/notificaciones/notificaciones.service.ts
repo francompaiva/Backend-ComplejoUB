@@ -6,7 +6,7 @@ export class NotificacionesService {
     if (isDbConnected()) {
       const pool = getPool()!;
       const [rows] = await pool.query(
-        'SELECT * FROM notificacion WHERE fk_usuario_id = ? ORDER BY created_at DESC LIMIT 50',
+        'SELECT * FROM notificacion WHERE fk_usuario_id = ? ORDER BY created_at DESC, id DESC LIMIT 50',
         [usuarioId]
       );
       return rows;

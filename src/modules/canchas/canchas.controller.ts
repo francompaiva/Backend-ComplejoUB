@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { validarId } from "../../utils/fechas.js";
 import { canchasService } from "./canchas.service.js";
 
 export class CanchasController {
@@ -23,7 +24,7 @@ export class CanchasController {
 
   async getById(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id, "identificador de cancha");
       const cancha = await canchasService.getById(id);
       res.status(200).json({ success: true, data: cancha });
     } catch (error) {
@@ -33,7 +34,7 @@ export class CanchasController {
 
   async getDisponibilidad(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id, "identificador de cancha");
       const fecha =
         (req.query.fecha as string) ||
         new Intl.DateTimeFormat("en-CA", {
@@ -61,7 +62,7 @@ export class CanchasController {
 
   async update(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id, "identificador de cancha");
       const adminId = req.user!.id;
       const updated = await canchasService.update(id, req.body, adminId);
       res.status(200).json({ success: true, data: updated });
@@ -72,7 +73,7 @@ export class CanchasController {
 
   async delete(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id, "identificador de cancha");
       const adminId = req.user!.id;
       const result = await canchasService.delete(id, adminId);
       res.status(200).json({ success: true, data: result });

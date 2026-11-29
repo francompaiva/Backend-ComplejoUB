@@ -10,8 +10,12 @@ import { ENV } from '../config/env.js';
 async function runSeed() {
   const seedPassword =
     process.env.INITIAL_SEED_PASSWORD ||
-    process.env.ADMIN_INITIAL_PASSWORD ||
-    'DevSeed_Ub2026!';
+    process.env.ADMIN_INITIAL_PASSWORD;
+
+  if (!seedPassword || seedPassword.length < 8) {
+    console.error('[Seed] Definí INITIAL_SEED_PASSWORD (mínimo 8 caracteres) en tu .env antes de ejecutar el seed.');
+    process.exit(1);
+  }
 
   console.log('[Seed] Hasheando contraseña de inicialización dinámicamente con bcrypt...');
   const hashedPassword = await bcrypt.hash(seedPassword, 10);
@@ -46,10 +50,10 @@ async function runSeed() {
 
     for (const u of usersToSeed) {
       await connection.query(
-        `INSERT INTO usuario (id, nombre, email, contrasena_hash, rol, inasistencias, estado_cuenta, email_verificado, dni, telefono)
-         VALUES (?, ?, ?, ?, ?, 0, 'Activa', true, ?, ?)
+        `INSERT INTO usuario (nombre, email, contrasena_hash, rol, inasistencias, estado_cuenta, email_verificado, dni, telefono)
+         VALUES (?, ?, ?, ?, 0, 'Activa', true, ?, ?)
          ON DUPLICATE KEY UPDATE contrasena_hash = VALUES(contrasena_hash), email_verificado = true`,
-        [u.id, u.nombre, u.email, hashedPassword, u.rol, u.dni, u.tel]
+        [u.nombre, u.email, hashedPassword, u.rol, u.dni, u.tel]
       );
     }
 

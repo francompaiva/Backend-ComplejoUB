@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { validarId } from '../../utils/fechas.js';
 import { partidosService } from './partidos.service.js';
 
 export class PartidosController {
@@ -31,7 +32,7 @@ export class PartidosController {
 
   async getById(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id, 'identificador de partido');
       const partido = await partidosService.getById(id);
       res.status(200).json({ success: true, data: partido });
     } catch (error) {
@@ -41,10 +42,10 @@ export class PartidosController {
 
   async registrarResultado(req: Request, res: Response, next: NextFunction) {
     try {
-      const partidoId = parseInt(req.params.id, 10);
+      const partidoId = validarId(req.params.id, 'identificador de partido');
       const usuarioId = req.user!.id;
       const usuarioRol = req.user!.rol;
-      const result = await partidosService.registrarResultado(partidoId, usuarioId, usuarioRol, req.body);
+      const result = await partidosService.registrarResultado(partidoId, usuarioId, usuarioRol, req.body ?? {});
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
@@ -53,7 +54,7 @@ export class PartidosController {
 
   async asignarArbitro(req: Request, res: Response, next: NextFunction) {
     try {
-      const partidoId = parseInt(req.params.id, 10);
+      const partidoId = validarId(req.params.id, 'identificador de partido');
       const adminId = req.user!.id;
       const { arbitroId } = req.body;
       const result = await partidosService.asignarArbitro(partidoId, arbitroId, adminId);
@@ -65,7 +66,7 @@ export class PartidosController {
 
   async cambiarEstado(req: Request, res: Response, next: NextFunction) {
     try {
-      const partidoId = parseInt(req.params.id, 10);
+      const partidoId = validarId(req.params.id, 'identificador de partido');
       const adminId = req.user!.id;
       const { estado } = req.body;
       const result = await partidosService.cambiarEstado(partidoId, estado, adminId);
@@ -77,7 +78,7 @@ export class PartidosController {
 
   async reprogramar(req: Request, res: Response, next: NextFunction) {
     try {
-      const partidoId = parseInt(req.params.id, 10);
+      const partidoId = validarId(req.params.id, 'identificador de partido');
       const adminId = req.user!.id;
       const result = await partidosService.reprogramarPartido(partidoId, adminId, req.body);
       res.status(200).json({ success: true, data: result });

@@ -32,9 +32,9 @@ Este documento resume las correcciones técnicas, mejoras de integridad y sincro
 
 * **Eliminación Total de MockData:** Se reescribió `ComplejoContext.tsx` removiendo los arreglos estáticos de inicialización (`INITIAL_*`). Toda la información se carga y persiste reactivamente consumiendo la API REST.
 * **Autenticación Real con JWT:** `LoginScreen.tsx` ahora se conecta a `authApi.login`, almacena el token Bearer en `apiClient` y utiliza credenciales de la base de datos:
-  * **Admin:** `admin@complejoub.com` / `password123`
-  * **Árbitro:** `arbitro@complejoub.com` / `password123`
-  * **Cliente:** `lucas@gmail.com` / `password123`
+  * **Admin:** `admin@complejoub.com`
+  * **Árbitro:** `arbitro@complejoub.com`
+  * **Cliente:** `lucas@gmail.com`
 * **Sincronización de Pantallas:**
   * `MisTorneos.tsx`: Selector dinámico que recupera el fixture y la tabla de posiciones oficial directo de MySQL al cambiar de torneo.
   * `AdminTorneo.tsx`: Se incorporó selector de torneos y el botón interactivo **"⚡ Generar Fixture Oficial"** conectado al backend.

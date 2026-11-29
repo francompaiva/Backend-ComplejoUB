@@ -7,6 +7,9 @@ import { EquiposService } from '../modules/equipos/equipos.service.js';
 import { AdminService } from '../modules/admin/admin.service.js';
 import { store } from '../config/in-memory-store.js';
 
+// Fechas relativas a hoy (Argentina): las pruebas no dependen del calendario.
+const enDias = (n: number) => new Date(Date.now() - 3 * 3600000 + n * 86400000).toISOString().slice(0, 10);
+
 describe('Reglas de Negocio - Complejo Deportivo UB', () => {
   const reservasService = new ReservasService();
   const torneosService = new TorneosService();
@@ -95,8 +98,8 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       max_equipos: 4,
       min_jugadores_equipo: 5,
       max_jugadores_equipo: 10,
-      fecha_inicio: '2026-11-01',
-      fecha_fin: '2026-11-30',
+      fecha_inicio: enDias(5),
+      fecha_fin: enDias(40),
       estado: 'INSCRIPCION_ABIERTA',
     });
 
@@ -106,7 +109,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       { id: 903, fk_torneo_id: torneoId, fk_capitan_id: 6, nombre: 'Equipo C', puntos: 0, partidos_jugados: 0, partidos_ganados: 0, partidos_empatados: 0, partidos_perdidos: 0, goles_favor: 0, goles_contra: 0, diferencia_goles: 0, inscripcion_pagada: true }
     );
 
-    const fixture = await torneosService.generarFixture(torneoId, 1, '2026-11-01');
+    const fixture = await torneosService.generarFixture(torneoId, 1, enDias(5));
     assert.ok(fixture.partidos.length > 0);
 
     // Debe contener partidos con visitanteId === null (representando Fecha Libre rotativa)
@@ -151,9 +154,16 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
     // 2. Crear una reserva y confirmar asistencia
     const reserva = await reservasService.createReserva(4, {
       canchaId: 1,
-      fecha: '2026-11-20',
+      fecha: enDias(6),
       hora: '21:00:00',
     });
+
+    // Antes de que comience el turno no se puede confirmar la asistencia
+    await assert.rejects(
+      async () => await reservasService.confirmarAsistencia(reserva.id, 1),
+      (err: any) => err.statusCode === 409
+    );
+    store.reservas.find((r: any) => r.id === reserva.id)!.fecha = enDias(-1);
 
     const resultado = await reservasService.confirmarAsistencia(reserva.id, 1);
     assert.equal(resultado.asistenciaConfirmada, true);
@@ -209,7 +219,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       async () => {
         await reservasService.createReserva(12, {
           canchaId: 1,
-          fecha: '2026-12-01',
+          fecha: enDias(10),
           hora: '18:00:00',
         });
       },
@@ -220,7 +230,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
   });
 
   it('RF-04c: Re-reserva exitosa de un turno previamente cancelado (liberación de turno)', async () => {
-    const fecha = '2026-11-25';
+    const fecha = enDias(12);
     const hora = '16:00:00';
 
     // 1. Primera reserva
@@ -374,6 +384,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
 
     const companeroPersistido = eq.jugadores.find((j: any) => j.fk_usuario_id === 11);
     assert.ok(companeroPersistido, 'El compañero debe estar en la nómina');
+    assert.equal(companeroPersistido.estado_invitacion, 'PENDIENTE', 'El compañero debe aceptar la invitación para integrar el plantel');
     assert.equal(companeroPersistido.es_capitan, false, 'El compañero no debe tener bandera es_capitan');
   });
 
@@ -410,7 +421,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
         });
       },
       (err: any) => {
-        return err.statusCode === 409 && err.message.includes('ya se encuentra inscripto');
+        return err.statusCode === 409 && err.message.includes('ya se encuentra inscripto o invitado');
       }
     );
   });
@@ -482,7 +493,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
 
   it('BUG-004: Prevenir reservas simultáneas duplicadas bajo alta concurrencia (409 Conflict)', async () => {
     const canchaId = 1;
-    const fecha = '2026-12-28';
+    const fecha = enDias(30);
     const hora = '18:00:00';
 
     // Lanzar 5 solicitudes simultáneas para el mismo turno y cancha
@@ -785,6 +796,43 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       },
       (err: any) => err.statusCode === 429 && err.message.includes('límite máximo de 5 intentos')
     );
+  });
+
+  it('Seguridad: verificar-codigo nunca entrega una sesión a una cuenta ya verificada', async () => {
+    await assert.rejects(
+      async () => await authService.verificarCodigo('admin@complejoub.com', 'xxxxxx'),
+      (err: any) => err.statusCode === 409
+    );
+  });
+
+  it('RF-03: Solo se reservan turnos en punto, dentro del horario y con fecha válida', async () => {
+    for (const [fecha, hora] of [[enDias(3), '15:30'], [enDias(3), '03:00'], [enDias(3), undefined], ['2026-02-31', '15:00'], [enDias(400), '15:00']]) {
+      await assert.rejects(
+        async () => await reservasService.createReserva(4, { canchaId: 1, fecha: fecha as any, hora: hora as any }),
+        (err: any) => err.statusCode === 400
+      );
+    }
+  });
+
+  it('RF-04: Un turno ya comenzado o procesado no puede cancelarse', async () => {
+    const base = { fk_usuario_id: 4, fk_cancha_id: 1, hora: '10:00:00', monto_total: 100, monto_sena: 30, sena_abonada: true, devolucion_sena: null, asistencia_confirmada: null, created_at: '' };
+    store.reservas.push({ ...base, id: 7001, fecha: enDias(-1), estado: 'CONFIRMADA' }, { ...base, id: 7002, fecha: enDias(5), estado: 'INASISTENCIA' });
+    for (const id of [7001, 7002]) {
+      await assert.rejects(async () => await reservasService.cancelarReserva(id, 4, 'Cliente'), (err: any) => err.statusCode === 409);
+    }
+  });
+
+  it('Roles: el Superadministrador puede cancelar reservas de otros usuarios', async () => {
+    const r = await reservasService.createReserva(6, { canchaId: 3, fecha: enDias(8), hora: '20:00' });
+    const res = await reservasService.cancelarReserva(r.id, 1, 'Superadministrador');
+    assert.equal(res.estado, 'CANCELADA');
+  });
+
+  it('RF-07: El torneo debe comenzar después de hoy y terminar después de su inicio', async () => {
+    const base = { nombre: 'Fechas', deporte: 'Futbol 5' as const, costo_inscripcion: 1, valor_partido: 1, max_equipos: 4 };
+    for (const fechas of [{ fecha_inicio: enDias(0), fecha_fin: enDias(20) }, { fecha_inicio: enDias(10), fecha_fin: enDias(5) }]) {
+      await assert.rejects(async () => await torneosService.create({ ...base, ...fechas }, 1), (err: any) => err.statusCode === 400);
+    }
   });
 
   it('OTP Seguridad: Rate limiting de 60 segundos al solicitar reenvío de código (HTTP 429)', async () => {

@@ -18,7 +18,7 @@ services:
   # Servidor Backend REST API (Node.js + Express + TypeScript)
   backend:
     build:
-      context: ./backend
+      context: .
       dockerfile: Dockerfile
     container_name: complejo_ub_backend
     restart: always
@@ -40,7 +40,7 @@ services:
   # Frontend SPA (React + TypeScript + Vite)
   frontend:
     build:
-      context: ./frontend
+      context: ../Frontend-ComplejoUB
       dockerfile: Dockerfile
     container_name: complejo_ub_frontend
     restart: always

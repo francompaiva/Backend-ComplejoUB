@@ -1,6 +1,42 @@
 import { AppError } from "../../middlewares/error.middleware.js";
 import { isDbConnected, getPool } from "../../config/database.js";
 import { store, CanchaModel } from "../../config/in-memory-store.js";
+import {
+  MINUTOS_PRIORIDAD_LISTA_ESPERA,
+  PORCENTAJE_SENA_RESERVA,
+} from "../../config/constants.js";
+import { enTransaccion } from "../../utils/transaccion.js";
+import { auditar } from "../../utils/notificar.js";
+import { diaSemana, hoyArgentina, validarFecha } from "../../utils/fechas.js";
+
+const DEPORTES = ["Futbol 5", "Futbol 8", "Futbol 11", "Tenis", "Padel"];
+
+function normalizarDeporte(valor: unknown): string {
+  const deporte = String(valor ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+  if (!DEPORTES.includes(deporte)) {
+    throw new AppError("El deporte indicado no es válido", 400);
+  }
+  return deporte;
+}
+
+function validarPrecio(valor: unknown): number {
+  const precio = Number(valor);
+  if (!Number.isFinite(precio) || precio <= 0 || precio > 99999999) {
+    throw new AppError("El precio por hora debe ser un número mayor a 0", 400);
+  }
+  return precio;
+}
+
+function validarTexto(valor: unknown, campo: string): string {
+  const texto = typeof valor === "string" ? valor.trim() : "";
+  if (!texto || texto.length > 50) {
+    throw new AppError(`${campo} es obligatorio y admite hasta 50 caracteres`, 400);
+  }
+  return texto;
+}
 
 export interface CreateCanchaDTO {
   nombre: string;
@@ -16,7 +52,7 @@ export class CanchasService {
   async getAll(deporte?: string) {
     if (isDbConnected()) {
       const pool = getPool()!;
-      let query = "SELECT * FROM cancha WHERE activa = true";
+      let query = "SELECT * FROM cancha WHERE activa = true AND eliminada = false";
       const params: any[] = [];
       if (deporte) {
         query += " AND deporte = ?";
@@ -40,7 +76,7 @@ export class CanchasService {
     if (isDbConnected()) {
       const pool = getPool()!;
 
-      const [rows] = await pool.query("SELECT * FROM cancha ORDER BY id ASC");
+      const [rows] = await pool.query("SELECT * FROM cancha WHERE eliminada = false ORDER BY id ASC");
 
       return rows;
     }
@@ -70,10 +106,10 @@ export class CanchasService {
    * El sistema verificará si existen torneos programados durante el fin de semana.
    * Si los hay, las reservas comunes quedarán deshabilitadas.
    */
-  async getDisponibilidad(canchaId: number, fechaStr: string) {
+  async getDisponibilidad(canchaId: number, fecha: string) {
+    const fechaStr = validarFecha(fecha);
     const cancha = await this.getById(canchaId);
-    const dateObj = new Date(fechaStr + "T00:00:00");
-    const dayOfWeek = dateObj.getDay(); // 0 = Domingo, 6 = Sábado
+    const dayOfWeek = diaSemana(fechaStr); // 0 = Domingo, 6 = Sábado
     const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
 
     // RF-06: Verificación de partidos de torneo en cancha y horario específicos.
@@ -121,6 +157,18 @@ export class CanchasService {
         .map((p) => ({ hora: p.hora, id: p.id }));
     }
 
+    // Turnos liberados con prioridad vigente de la lista de espera (RF-24)
+    let conPrioridad: Array<{ hora: string }> = [];
+    if (isDbConnected()) {
+      const [rows]: any = await getPool()!.query(
+        `SELECT hora FROM lista_espera WHERE fk_cancha_id = ? AND fecha = ? AND estado = 'NOTIFICADO'
+           AND notificado_at > DATE_SUB(NOW(), INTERVAL ? MINUTE)`,
+        [canchaId, fechaStr, MINUTOS_PRIORIDAD_LISTA_ESPERA],
+      );
+      conPrioridad = rows;
+    }
+    const fueraDeServicio = !cancha.activa || Boolean(cancha.eliminada);
+
     // Generar franjas horarias de 08:00 a 23:00 (duración fija de 1 hora)
     const slots = [];
     for (let h = 8; h <= 23; h++) {
@@ -154,6 +202,12 @@ export class CanchasService {
       } else if (estaReservado) {
         estado = "Ocupado";
         motivo = "Turno reservado por otro usuario";
+      } else if (fueraDeServicio) {
+        estado = "Mantenimiento";
+        motivo = "Cancha fuera de servicio";
+      } else if (conPrioridad.some((l) => l.hora.startsWith(hourStr.slice(0, 5)))) {
+        estado = "Ocupado";
+        motivo = "Reservado por unos minutos para la lista de espera";
       }
 
       slots.push({
@@ -162,7 +216,7 @@ export class CanchasService {
         estado,
         motivo,
         precioHora: cancha.precio_hora,
-        montoSena: Math.round(cancha.precio_hora * 0.3), // 30% de seña obligatoria
+        montoSena: Math.round(cancha.precio_hora * PORCENTAJE_SENA_RESERVA), // 30% de seña obligatoria
       });
     }
 
@@ -190,21 +244,24 @@ export class CanchasService {
       );
     }
 
-    const deporteNorm = (data.deporte as string)
-      .replace("ú", "u")
-      .replace("á", "a") as any;
+    const nombre = validarTexto(data.nombre, "El nombre");
+    const deporteNorm = normalizarDeporte(data.deporte) as any;
+    const precioNum = validarPrecio(precio);
+    const superficie = data.superficie
+      ? validarTexto(data.superficie, "La superficie")
+      : "Sintético";
 
     if (isDbConnected()) {
       const pool = getPool()!;
       const [res]: any = await pool.query(
         "INSERT INTO cancha (nombre, deporte, superficie, techada, iluminacion, precio_hora, activa) VALUES (?, ?, ?, ?, ?, ?, true)",
         [
-          data.nombre,
+          nombre,
           deporteNorm,
-          data.superficie || "Sintetico",
+          superficie,
           !!data.techada,
           data.iluminacion !== false,
-          precio,
+          precioNum,
         ],
       );
       await pool.query(
@@ -248,6 +305,9 @@ export class CanchasService {
     adminId: number,
   ) {
     const existing = await this.getById(id);
+    if ((existing as any).eliminada) {
+      throw new AppError("La cancha fue eliminada", 404);
+    }
 
     if (isDbConnected()) {
       const pool = getPool()!;
@@ -255,20 +315,27 @@ export class CanchasService {
       const values: any[] = [];
 
       const colMap: Record<string, any> = {};
-      if (data.nombre !== undefined) colMap.nombre = data.nombre;
+      if (data.nombre !== undefined)
+        colMap.nombre = validarTexto(data.nombre, "El nombre");
       if (data.deporte !== undefined)
-        colMap.deporte = (data.deporte as string)
-          .replace("ú", "u")
-          .replace("á", "a");
-      if (data.superficie !== undefined) colMap.superficie = data.superficie;
+        colMap.deporte = normalizarDeporte(data.deporte);
+      if (data.superficie !== undefined)
+        colMap.superficie = validarTexto(data.superficie, "La superficie");
       if (data.techada !== undefined) colMap.techada = !!data.techada;
       if (data.iluminacion !== undefined)
         colMap.iluminacion = !!data.iluminacion;
       if ((data as any).hasLighting !== undefined)
         colMap.iluminacion = !!(data as any).hasLighting;
-      if (data.precio_hora !== undefined) colMap.precio_hora = data.precio_hora;
-      if (data.precioHora !== undefined) colMap.precio_hora = data.precioHora;
+      if (data.precio_hora !== undefined)
+        colMap.precio_hora = validarPrecio(data.precio_hora);
+      if (data.precioHora !== undefined)
+        colMap.precio_hora = validarPrecio(data.precioHora);
       if (data.activa !== undefined) colMap.activa = !!data.activa;
+
+      // Cambiar el deporte rompería la asignación de sus turnos y partidos futuros.
+      if (colMap.deporte && colMap.deporte !== existing.deporte) {
+        await this.exigirSinActividadFutura(pool, id, "cambiar el deporte de");
+      }
 
       for (const [col, val] of Object.entries(colMap)) {
         fields.push(`${col} = ?`);
@@ -303,15 +370,36 @@ export class CanchasService {
     }
   }
 
+  private async exigirSinActividadFutura(db: any, id: number, accion: string) {
+    const [rows]: any = await db.query(
+      `SELECT
+         (SELECT COUNT(*) FROM reserva WHERE fk_cancha_id = ? AND estado = 'CONFIRMADA' AND fecha >= ?) AS reservas,
+         (SELECT COUNT(*) FROM partido WHERE fk_cancha_id = ? AND estado IN ('PROGRAMADO', 'REPROGRAMADO') AND fecha >= ?) AS partidos`,
+      [id, hoyArgentina(), id, hoyArgentina()],
+    );
+    const { reservas, partidos } = rows[0];
+    if (Number(reservas) > 0 || Number(partidos) > 0) {
+      throw new AppError(
+        `No se puede ${accion} la cancha: tiene ${reservas} reserva(s) y ${partidos} partido(s) pendientes. Podés ponerla en mantenimiento para que no reciba nuevas reservas.`,
+        409,
+      );
+    }
+  }
+
   async delete(id: number, adminId: number) {
     await this.getById(id);
     if (isDbConnected()) {
-      const pool = getPool()!;
-      await pool.query("UPDATE cancha SET activa = false WHERE id = ?", [id]);
-      await pool.query(
-        'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "ELIMINAR_CANCHA", "cancha", ?, NULL)',
-        [adminId, id],
-      );
+      await enTransaccion(async (conn) => {
+        // El bloqueo impide que se reserve la cancha mientras se elimina.
+        await conn.query("SELECT id FROM cancha WHERE id = ? FOR UPDATE", [id]);
+        await this.exigirSinActividadFutura(conn, id, "eliminar");
+        // Baja lógica: conserva el historial de reservas y partidos.
+        await conn.query(
+          "UPDATE cancha SET activa = false, eliminada = true WHERE id = ?",
+          [id],
+        );
+        await auditar(conn, adminId, "ELIMINAR_CANCHA", "cancha", id);
+      });
     } else {
       const idx = store.canchas.findIndex((c) => c.id === id);
       if (idx !== -1) store.canchas[idx].activa = false;

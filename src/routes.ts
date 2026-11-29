@@ -13,18 +13,32 @@ import adminRoutes from './modules/admin/admin.routes.js';
 
 const router = Router();
 
-import { isDbConnected } from './config/database.js';
+import { asegurarConexion, estadoConexion } from './config/database.js';
+import { requireDatabase } from './middlewares/database.middleware.js';
 
 // Health check endpoint
 router.get('/health', (req, res) => {
   res.status(200).json({
     status: 'ok',
-    database: isDbConnected() ? 'connected' : 'disconnected',
+    database: estadoConexion() ? 'connected' : 'disconnected',
     timestamp: new Date().toISOString(),
     service: 'Complejo Deportivo UB - Backend REST API',
     version: '1.0.0',
   });
 });
+
+// Comprueba MySQL de forma activa (lo despierta si estaba suspendido).
+// Separado de /health para que los chequeos de Render no mantengan despierta la base.
+router.get('/health/db', async (_req, res) => {
+  const conectada = await asegurarConexion();
+  res.status(conectada ? 200 : 503).json({
+    success: conectada,
+    data: { database: conectada ? 'connected' : 'disconnected' },
+  });
+});
+
+// A partir de acá toda operación exige MySQL disponible
+router.use(requireDatabase);
 
 // Montar sub-rutas modulares
 router.use('/auth', authRoutes);

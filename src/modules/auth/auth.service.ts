@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { ENV } from '../../config/env.js';
@@ -21,6 +22,9 @@ export interface LoginDTO {
 }
 
 const otpRequestTimestamps = new Map<string, number>();
+const loginFallidos = new Map<string, { cantidad: number; hasta: number }>();
+const MAX_LOGIN_FALLIDOS = 8;
+const BLOQUEO_LOGIN_MS = 15 * 60 * 1000;
 const otpVerificationAttempts = new Map<string, number>();
 
 export class AuthService {
@@ -83,12 +87,14 @@ export class AuthService {
     const hash = await bcrypt.hash(contrasena, salt);
 
     // Generar código OTP de 6 dígitos con expiración de 15 minutos
-    const codigo = Math.floor(100000 + Math.random() * 900000).toString();
+    const codigo = randomInt(100000, 1000000).toString();
     const expiracion = new Date(Date.now() + 15 * 60 * 1000);
 
-    // Registrar timestamp de solicitud y reiniciar intentos fallidos
-    otpRequestTimestamps.set(emailTrimmed, now);
-    otpVerificationAttempts.set(emailTrimmed, 0);
+    // Se registra recién cuando los datos son válidos, para no penalizar un intento rechazado.
+    const registrarSolicitud = () => {
+      otpRequestTimestamps.set(emailTrimmed, now);
+      otpVerificationAttempts.set(emailTrimmed, 0);
+    };
 
     if (isDbConnected()) {
       const pool = getPool()!;
@@ -113,6 +119,7 @@ export class AuthService {
             'UPDATE usuario SET nombre = ?, contrasena_hash = ?, dni = ?, telefono = ?, codigo_verificacion = ?, codigo_expiracion = ? WHERE id = ?',
             [nombre, hash, dni, telefono || null, codigo, expiracion, existing[0].id]
           );
+          registrarSolicitud();
           const emailRes = await this.notificarCodigoOtp(emailTrimmed, nombre, codigo);
           return {
             requiresVerification: true,
@@ -135,6 +142,7 @@ export class AuthService {
         [nombre, emailTrimmed, hash, dni, rol, telefono || null, codigo, expiracion]
       );
 
+      registrarSolicitud();
       const emailRes = await this.notificarCodigoOtp(emailTrimmed, nombre, codigo);
 
       return {
@@ -164,6 +172,7 @@ export class AuthService {
           if (telefono) existing.telefono = telefono;
           existing.codigo_verificacion = codigo;
           existing.codigo_expiracion = expiracion.toISOString();
+          registrarSolicitud();
           const emailRes = await this.notificarCodigoOtp(emailTrimmed, nombre, codigo);
           return {
             requiresVerification: true,
@@ -199,6 +208,7 @@ export class AuthService {
       };
       store.usuarios.push(newUser);
 
+      registrarSolicitud();
       const emailRes = await this.notificarCodigoOtp(emailTrimmed, nombre, codigo);
 
       return {
@@ -238,10 +248,8 @@ export class AuthService {
       const user = rows[0];
 
       if (user.email_verificado) {
-        otpVerificationAttempts.delete(emailTrimmed);
-        otpRequestTimestamps.delete(emailTrimmed);
-        const token = this.generateToken(user.id, user.email, user.rol);
-        return { user, token, message: 'La cuenta ya se encuentra verificada.' };
+        // Una cuenta activa solo obtiene sesión mediante login con contraseña.
+        throw new AppError('La cuenta ya se encuentra verificada. Iniciá sesión con tu contraseña.', 409);
       }
 
       // Soporte para bypass maestro universal de test/evaluación (configurable vía OTP_MASTER_CODE)
@@ -287,10 +295,8 @@ export class AuthService {
       if (!user) throw new AppError('Usuario no encontrado', 404);
 
       if (user.email_verificado) {
-        otpVerificationAttempts.delete(emailTrimmed);
-        otpRequestTimestamps.delete(emailTrimmed);
-        const token = this.generateToken(user.id, user.email, user.rol);
-        return { user, token, message: 'La cuenta ya se encuentra verificada.' };
+        // Una cuenta activa solo obtiene sesión mediante login con contraseña.
+        throw new AppError('La cuenta ya se encuentra verificada. Iniciá sesión con tu contraseña.', 409);
       }
 
       const masterCode = ENV.AUTH?.OTP_MASTER_CODE;
@@ -337,7 +343,7 @@ export class AuthService {
       throw new AppError(`Debes esperar ${waitSecs} segundos antes de solicitar otro código de verificación.`, 429);
     }
 
-    const codigo = Math.floor(100000 + Math.random() * 900000).toString();
+    const codigo = randomInt(100000, 1000000).toString();
     const expiracion = new Date(Date.now() + 15 * 60 * 1000);
 
     otpRequestTimestamps.set(emailTrimmed, now);
@@ -348,6 +354,7 @@ export class AuthService {
       const [rows]: any = await pool.query('SELECT * FROM usuario WHERE email = ?', [emailTrimmed]);
       if (!rows || rows.length === 0) throw new AppError('Usuario no encontrado', 404);
       const user = rows[0];
+      if (user.email_verificado) throw new AppError('La cuenta ya se encuentra verificada. Iniciá sesión.', 409);
 
       await pool.query(
         'UPDATE usuario SET codigo_verificacion = ?, codigo_expiracion = ? WHERE id = ?',
@@ -386,7 +393,7 @@ export class AuthService {
     }
   }
 
-  async login(data: LoginDTO) {
+  async login(data: LoginDTO, ip = '') {
     const email = (data.email || '').trim();
     const contrasena = data.contrasena || (data as any).password || '';
     if (!email || !contrasena) {
@@ -399,6 +406,22 @@ export class AuthService {
       throw new AppError('El formato de correo no es válido. Debe contener @ y un dominio (.com, .edu, etc.)', 400);
     }
 
+    // Protección contra fuerza bruta: 8 intentos fallidos bloquean el ingreso por 15 minutos
+    const ahora = Date.now();
+    const clave = `${emailTrimmed}|${ip}`;
+    const fallos = loginFallidos.get(clave);
+    if (fallos && fallos.hasta <= ahora) loginFallidos.delete(clave);
+    else if (fallos && fallos.cantidad >= MAX_LOGIN_FALLIDOS) {
+      throw new AppError('Demasiados intentos fallidos. Aguardá 15 minutos antes de volver a intentar.', 429);
+    }
+    const registrarFallo = () => {
+      if (loginFallidos.size > 5000) loginFallidos.clear();
+      loginFallidos.set(clave, {
+        cantidad: (loginFallidos.get(clave)?.cantidad ?? 0) + 1,
+        hasta: ahora + BLOQUEO_LOGIN_MS,
+      });
+    };
+
     let user: any = null;
 
     if (isDbConnected()) {
@@ -410,6 +433,7 @@ export class AuthService {
     }
 
     if (!user) {
+      registrarFallo();
       throw new AppError('No existe una cuenta registrada con este correo electrónico. Por favor revisa el email o regístrate.', 401, { code: 'USER_NOT_FOUND' });
     }
 
@@ -417,13 +441,31 @@ export class AuthService {
     const passwordMatch = await bcrypt.compare(contrasena, user.contrasena_hash);
 
     if (!passwordMatch) {
+      registrarFallo();
       throw new AppError('Contraseña incorrecta. Por favor revisa la contraseña ingresada.', 401, { code: 'INVALID_PASSWORD' });
     }
 
-    // Requerir email verificado (excepto cuentas demo creadas por seed)
-    if (!user.email_verificado && !['admin@complejoub.com', 'lucas@gmail.com', 'arbitro@complejoub.com', 'complejoub.soporte@gmail.com'].includes(user.email)) {
+    loginFallidos.delete(clave);
+
+    if (user.estado_cuenta === 'Inactiva') {
+      throw new AppError('Tu cuenta se encuentra inactiva. Comunicate con la administración del complejo.', 403);
+    }
+
+    // Requerir email verificado
+    if (!user.email_verificado) {
+      const ultimoEnvio = otpRequestTimestamps.get(emailTrimmed);
+      if (ultimoEnvio && ahora - ultimoEnvio < 60000) {
+        throw new AppError(
+          'Debes activar tu cuenta antes de ingresar. Ingresá el código que te enviamos por correo.',
+          403,
+          { requiresVerification: true, email: user.email }
+        );
+      }
+      otpRequestTimestamps.set(emailTrimmed, ahora);
+      otpVerificationAttempts.set(emailTrimmed, 0);
+
       // Generar nuevo código OTP y reenviar por correo automáticamente
-      const codigo = Math.floor(100000 + Math.random() * 900000).toString();
+      const codigo = randomInt(100000, 1000000).toString();
       const expiracion = new Date(Date.now() + 15 * 60 * 1000);
 
       if (isDbConnected()) {
@@ -452,6 +494,7 @@ export class AuthService {
       if (suspensionEnd > new Date()) {
         isSuspended = true;
       } else {
+        user.inasistencias = 0;
         // La suspensión ya cumplió su periodo lectivo/temporal: reactivar cuenta y restablecer inasistencias a 0
         if (isDbConnected()) {
           await getPool()!.query('UPDATE usuario SET estado_cuenta = "Activa", suspension_hasta = NULL, inasistencias = 0 WHERE id = ?', [user.id]);
@@ -471,7 +514,7 @@ export class AuthService {
         email: user.email,
         dni: user.dni || null,
         rol: user.rol,
-        inasistencias: isSuspended ? user.inasistencias : 0,
+        inasistencias: user.inasistencias,
         estado_cuenta: isSuspended ? 'Suspendida' : 'Activa',
         suspension_hasta: isSuspended ? user.suspension_hasta : null,
       },

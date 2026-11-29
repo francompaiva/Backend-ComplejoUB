@@ -1,6 +1,9 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
+// node --test define NODE_TEST_CONTEXT en el proceso que ejecuta las pruebas.
+export const ES_TEST = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
+
 export const ENV = {
   PORT: process.env.PORT ? parseInt(process.env.PORT, 10) : 4000,
   NODE_ENV: process.env.NODE_ENV || 'development',
@@ -13,14 +16,14 @@ export const ENV = {
     NAME: process.env.DB_NAME || '',
   },
   JWT: {
-    SECRET: process.env.JWT_SECRET || (process.env.NODE_ENV === 'test' ? 'test_jwt_secret_only_for_unit_tests' : ''),
+    SECRET: process.env.JWT_SECRET || (ES_TEST ? 'test_jwt_secret_only_for_unit_tests' : ''),
     EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
   },
   SEED: {
     INITIAL_PASSWORD: process.env.INITIAL_SEED_PASSWORD || process.env.ADMIN_INITIAL_PASSWORD || '',
   },
   AUTH: {
-    OTP_MASTER_CODE: process.env.OTP_MASTER_CODE || (process.env.NODE_ENV === 'production' ? '' : '123456'),
+    OTP_MASTER_CODE: process.env.NODE_ENV === 'production' ? '' : process.env.OTP_MASTER_CODE || '',
   },
   CORS_ORIGIN: process.env.CORS_ORIGIN || '*',
   SMTP: {
@@ -38,22 +41,22 @@ export const ENV = {
  * Detiene el servidor si alguna variable crítica no se encuentra definida en .env o en el entorno.
  */
 export function validateEnv(): void {
-  const isTest = process.env.NODE_ENV === 'test' || 
-                 process.argv.some(arg => arg.includes('--test') || arg.includes('test'));
-
   // En entorno de pruebas automatizadas aisladas se permite el secret temporal
-  if (isTest) {
+  if (ES_TEST) {
     if (!ENV.JWT.SECRET) {
       ENV.JWT.SECRET = 'test_jwt_secret_only_for_unit_tests';
     }
     return;
   }
 
-  const requiredVars: { key: string; val: string | undefined }[] = [
+  const variablesDb = ENV.DB.URI ? [] : [
     { key: 'DB_HOST', val: process.env.DB_HOST },
     { key: 'DB_USER', val: process.env.DB_USER },
     { key: 'DB_PASSWORD', val: process.env.DB_PASSWORD },
     { key: 'DB_NAME', val: process.env.DB_NAME },
+  ];
+  const requiredVars: { key: string; val: string | undefined }[] = [
+    ...variablesDb,
     { key: 'JWT_SECRET', val: process.env.JWT_SECRET },
   ];
 

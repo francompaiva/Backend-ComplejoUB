@@ -9,6 +9,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS audit_log;
 DROP TABLE IF EXISTS notificacion;
 DROP TABLE IF EXISTS sancion;
+DROP TABLE IF EXISTS gol_partido;
 DROP TABLE IF EXISTS partido;
 DROP TABLE IF EXISTS equipo_jugador;
 DROP TABLE IF EXISTS equipo;
@@ -61,6 +62,7 @@ CREATE TABLE cancha (
   iluminacion BOOLEAN NOT NULL DEFAULT true,
   precio_hora DECIMAL(10,2) NOT NULL,
   activa BOOLEAN NOT NULL DEFAULT true,
+  eliminada BOOLEAN NOT NULL DEFAULT false,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT chk_cancha_deporte CHECK (deporte IN ('Futbol 5', 'Futbol 8', 'Futbol 11', 'Tenis', 'Padel')),
   CONSTRAINT chk_cancha_precio CHECK (precio_hora > 0)
@@ -107,6 +109,7 @@ CREATE TABLE lista_espera (
   fecha DATE NOT NULL,
   hora TIME NOT NULL,
   estado VARCHAR(20) NOT NULL DEFAULT 'PENDIENTE',
+  notificado_at DATETIME NULL, -- Inicio de la prioridad de reserva
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT chk_lista_espera_estado CHECK (estado IN ('PENDIENTE', 'NOTIFICADO', 'CANCELADO', 'ASIGNADO')),
   CONSTRAINT fk_lista_espera_usuario FOREIGN KEY (fk_usuario_id) REFERENCES usuario(id) ON DELETE CASCADE ON UPDATE CASCADE,
@@ -132,6 +135,7 @@ CREATE TABLE torneo (
   fecha_fin DATE NULL,
   estado VARCHAR(20) NOT NULL DEFAULT 'INSCRIPCION_ABIERTA',
   reglamento TEXT NULL,
+  premio VARCHAR(255) NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT chk_torneo_costo CHECK (costo_inscripcion >= 0),
   CONSTRAINT chk_torneo_valor_partido CHECK (valor_partido >= 0),
@@ -159,6 +163,7 @@ CREATE TABLE equipo (
   goles_favor INT NOT NULL DEFAULT 0,
   goles_contra INT NOT NULL DEFAULT 0,
   diferencia_goles INT NOT NULL DEFAULT 0,
+  puntos_penalizacion INT NOT NULL DEFAULT 0, -- Puntos descontados por la administración (RF-05)
   inscripcion_pagada BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_equipo_torneo FOREIGN KEY (fk_torneo_id) REFERENCES torneo(id) ON DELETE CASCADE ON UPDATE CASCADE,
@@ -222,6 +227,23 @@ CREATE INDEX idx_partido_torneo ON partido(fk_torneo_id);
 CREATE INDEX idx_partido_fecha_hora ON partido(fecha, hora);
 CREATE INDEX idx_partido_arbitro ON partido(fk_arbitro_id);
 CREATE INDEX idx_partido_estado ON partido(estado);
+
+-- =============================================================================
+-- 8b. TABLA: gol_partido (RF-21 - goleadores por partido)
+-- =============================================================================
+CREATE TABLE gol_partido (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  fk_partido_id BIGINT NOT NULL,
+  fk_equipo_id BIGINT NOT NULL,
+  fk_usuario_id BIGINT NOT NULL,
+  cantidad INT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT chk_gol_cantidad CHECK (cantidad > 0),
+  CONSTRAINT uq_gol_partido_jugador UNIQUE (fk_partido_id, fk_usuario_id),
+  CONSTRAINT fk_gol_partido FOREIGN KEY (fk_partido_id) REFERENCES partido(id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_gol_equipo FOREIGN KEY (fk_equipo_id) REFERENCES equipo(id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_gol_usuario FOREIGN KEY (fk_usuario_id) REFERENCES usuario(id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- =============================================================================
 -- 9. TABLA: sancion (RF-05, RF-20)

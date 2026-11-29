@@ -119,7 +119,22 @@ async function main() {
     const seedPassword =
       process.env.INITIAL_SEED_PASSWORD ||
       process.env.ADMIN_INITIAL_PASSWORD ||
-      'password123';
+      '';
+
+    if (!isSchemaOnly && !isProceduresOnly && seedPassword.length < 8) {
+      throw new Error('Definí INITIAL_SEED_PASSWORD (mínimo 8 caracteres) antes de cargar los datos iniciales.');
+    }
+
+    // El esquema y los seeds BORRAN los datos existentes: exigir confirmación explícita.
+    if (!isProceduresOnly && !args.includes('--borrar-datos')) {
+      const [tablas]: any = await connection.query("SHOW TABLES LIKE 'usuario'");
+      if (tablas.length > 0) {
+        throw new Error(
+          'La base ya contiene tablas y este script eliminaría sus datos. Para actualizar sin borrar usá "npm run db:migrate". ' +
+          'Si realmente querés empezar de cero agregá --borrar-datos.'
+        );
+      }
+    }
 
     // 1. Ejecutar DDL (schema.sql)
     if (!isSeedOnly && !isProceduresOnly) {
@@ -178,7 +193,7 @@ async function main() {
       }
       let seedsSql = fs.readFileSync(seedsPath, 'utf8');
 
-      console.log(`🔒 Hasheando contraseña inicial para cuentas de prueba con bcrypt ("${seedPassword}")...`);
+      console.log(`🔒 Hasheando contraseña inicial para cuentas de prueba con bcrypt...`);
       const dynamicHash = await bcrypt.hash(seedPassword, 10);
 
       // Reemplazar la asignación de variable de sesión en seedsSql con el hash dinámico

@@ -34,6 +34,21 @@ export class AdminService {
       if (user.rol === 'Superadministrador') {
         throw new AppError('El Superadministrador no puede ser modificado', 400);
       }
+      if (user.rol === targetRole) {
+        throw new AppError(`El usuario ya tiene el rol ${targetRole}`, 409);
+      }
+      if (!user.email_verificado) {
+        throw new AppError('El usuario todavía no verificó su correo', 409);
+      }
+      // Un árbitro no puede integrar planteles de torneos abiertos o en curso.
+      if (targetRole === 'Arbitro') {
+        const [participa]: any = await pool.query(
+          `SELECT 1 FROM equipo_jugador ej JOIN equipo e ON e.id = ej.fk_equipo_id JOIN torneo t ON t.id = e.fk_torneo_id
+           WHERE ej.fk_usuario_id = ? AND ej.estado_invitacion <> 'RECHAZADA' AND t.estado IN ('INSCRIPCION_ABIERTA', 'EN_CURSO') LIMIT 1`,
+          [user.id]
+        );
+        if (participa.length > 0) throw new AppError('El usuario integra un equipo de un torneo activo y no puede ser árbitro', 409);
+      }
 
       await pool.query('UPDATE usuario SET rol = ? WHERE id = ?', [targetRole, user.id]);
       await pool.query(
@@ -70,7 +85,9 @@ export class AdminService {
   }
 
   async crearAdministrador(data: { nombre: string; email: string; contrasena: string; dni?: string; documento?: string; telefono?: string; rol?: 'Administrador' | 'Arbitro' }, createdById: number) {
-    const { nombre, email, contrasena, telefono } = data;
+    const nombre = String(data.nombre ?? '').trim();
+    const email = String(data.email ?? '').trim().toLowerCase();
+    const { contrasena, telefono } = data;
     const rol = data.rol || 'Administrador';
     const rawDni = data.dni || (data as any).documento || '';
     const dni = String(rawDni).replace(/\D/g, '').trim();
@@ -90,6 +107,10 @@ export class AdminService {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
       throw new AppError('Formato de email inválido', 400);
+    }
+
+    if (typeof contrasena !== 'string' || contrasena.length < 6) {
+      throw new AppError('La contraseña debe tener al menos 6 caracteres', 400);
     }
 
     const salt = await bcrypt.genSalt(10);
@@ -181,11 +202,21 @@ export class AdminService {
       if (user.rol === 'Superadministrador') {
         throw new AppError('No se puede degradar al Superadministrador titular', 403);
       }
+      if (user.rol === 'Cliente') {
+        throw new AppError('El usuario no tiene permisos para revocar', 409);
+      }
+      // Los partidos pendientes de un árbitro revocado quedan sin designar.
+      if (user.rol === 'Arbitro') {
+        await pool.query(
+          "UPDATE partido SET fk_arbitro_id = NULL WHERE fk_arbitro_id = ? AND estado <> 'DISPUTADO'",
+          [targetId]
+        );
+      }
 
       await pool.query('UPDATE usuario SET rol = "Cliente" WHERE id = ?', [targetId]);
       await pool.query(
         'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "REVOCAR_ADMIN", "usuario", ?, ?)',
-        [revokedById, targetId, JSON.stringify({ email: user.email, rolAnterior: 'Administrador', nuevoRol: 'Cliente' })]
+        [revokedById, targetId, JSON.stringify({ email: user.email, rolAnterior: user.rol, nuevoRol: 'Cliente' })]
       );
 
       return { success: true, message: `Permisos revocados. ${user.nombre} ahora es Cliente.` };

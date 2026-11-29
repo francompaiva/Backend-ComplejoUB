@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { validarId } from '../../utils/fechas.js';
 import { torneosService } from './torneos.service.js';
 
 export class TorneosController {
@@ -14,7 +15,7 @@ export class TorneosController {
 
   async getById(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id, 'identificador de torneo');
       const torneo = await torneosService.getById(id);
       res.status(200).json({ success: true, data: torneo });
     } catch (error) {
@@ -32,11 +33,30 @@ export class TorneosController {
     }
   }
 
+  async update(req: Request, res: Response, next: NextFunction) {
+    try {
+      const id = validarId(req.params.id, 'identificador de torneo');
+      const result = await torneosService.update(id, req.body ?? {}, req.user!.id);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getEstadisticas(req: Request, res: Response, next: NextFunction) {
+    try {
+      const id = validarId(req.params.id, 'identificador de torneo');
+      res.status(200).json({ success: true, data: await torneosService.getEstadisticas(id) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async generarFixture(req: Request, res: Response, next: NextFunction) {
     try {
-      const torneoId = parseInt(req.params.id, 10);
+      const torneoId = validarId(req.params.id, 'identificador de torneo');
       const adminId = req.user!.id;
-      const fechaInicio = req.body.fechaInicio as string | undefined;
+      const fechaInicio = req.body?.fechaInicio as string | undefined;
       const result = await torneosService.generarFixture(torneoId, adminId, fechaInicio);
       res.status(200).json({ success: true, data: result });
     } catch (error) {
@@ -46,7 +66,7 @@ export class TorneosController {
 
   async getTablaPosiciones(req: Request, res: Response, next: NextFunction) {
     try {
-      const torneoId = parseInt(req.params.id, 10);
+      const torneoId = validarId(req.params.id, 'identificador de torneo');
       const tabla = await torneosService.getTablaPosiciones(torneoId);
       res.status(200).json({ success: true, data: tabla });
     } catch (error) {
@@ -56,7 +76,7 @@ export class TorneosController {
 
   async getFixture(req: Request, res: Response, next: NextFunction) {
     try {
-      const torneoId = parseInt(req.params.id, 10);
+      const torneoId = validarId(req.params.id, 'identificador de torneo');
       const fixture = await torneosService.getFixture(torneoId);
       res.status(200).json({ success: true, data: fixture });
     } catch (error) {
@@ -66,7 +86,7 @@ export class TorneosController {
 
   async delete(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id, 'identificador de torneo');
       const adminId = req.user!.id;
       const result = await torneosService.delete(id, adminId);
       res.status(200).json({ success: true, data: result });
@@ -77,9 +97,9 @@ export class TorneosController {
 
   async cancelar(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id, 'identificador de torneo');
       const adminId = req.user!.id;
-      const motivo = req.body.motivo as string | undefined;
+      const motivo = req.body?.motivo as string | undefined;
       const result = await torneosService.cancelar(id, adminId, motivo);
       res.status(200).json({ success: true, data: result });
     } catch (error) {

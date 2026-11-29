@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { validarId } from '../../utils/fechas.js';
 import { reservasService } from './reservas.service.js';
 
 export class ReservasController {
@@ -14,10 +15,10 @@ export class ReservasController {
 
   async cancelar(req: Request, res: Response, next: NextFunction) {
     try {
-      const reservaId = parseInt(req.params.id, 10);
+      const reservaId = validarId(req.params.id, 'identificador de reserva');
       const userId = req.user!.id;
       const userRol = req.user!.rol;
-      const motivo = req.body.motivo;
+      const motivo = req.body?.motivo;
       const result = await reservasService.cancelarReserva(reservaId, userId, userRol, motivo);
       res.status(200).json({ success: true, data: result });
     } catch (error) {
@@ -27,7 +28,7 @@ export class ReservasController {
 
   async getCancelacionInfo(req: Request, res: Response, next: NextFunction) {
     try {
-      const reservaId = parseInt(req.params.id, 10);
+      const reservaId = validarId(req.params.id, 'identificador de reserva');
       const userId = req.user!.id;
       const userRol = req.user!.rol;
       const result = await reservasService.getCancelacionInfo(reservaId, userId, userRol);
@@ -39,7 +40,7 @@ export class ReservasController {
 
   async registrarInasistencia(req: Request, res: Response, next: NextFunction) {
     try {
-      const reservaId = parseInt(req.params.id, 10);
+      const reservaId = validarId(req.params.id, 'identificador de reserva');
       const adminId = req.user!.id;
       const result = await reservasService.registrarInasistencia(reservaId, adminId);
       res.status(200).json({ success: true, data: result });
@@ -50,7 +51,7 @@ export class ReservasController {
 
   async confirmarAsistencia(req: Request, res: Response, next: NextFunction) {
     try {
-      const reservaId = parseInt(req.params.id, 10);
+      const reservaId = validarId(req.params.id, 'identificador de reserva');
       const adminId = req.user!.id;
       const result = await reservasService.confirmarAsistencia(reservaId, adminId);
       res.status(200).json({ success: true, data: result });

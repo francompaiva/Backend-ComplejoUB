@@ -5,6 +5,75 @@ import {
   TorneoModel,
   PartidoModel,
 } from "../../config/in-memory-store.js";
+import { HORA_INICIO_PARTIDOS_TORNEO } from "../../config/constants.js";
+import { enTransaccion } from "../../utils/transaccion.js";
+import { auditar, jugadoresDeEquipos, notificar } from "../../utils/notificar.js";
+import {
+  diaSemana,
+  formatoFecha,
+  hoyArgentina,
+  soloFecha,
+  sumarDias,
+  validarFecha,
+} from "../../utils/fechas.js";
+
+const LIMITES_PLANTEL: Record<string, { min: number; max: number }> = {
+  "Futbol 5": { min: 5, max: 10 },
+  "Futbol 8": { min: 8, max: 14 },
+  "Futbol 11": { min: 11, max: 18 },
+  Padel: { min: 2, max: 4 },
+  Tenis: { min: 1, max: 4 },
+};
+
+const sinAcentos = (s: string) =>
+  s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+
+function validarTextoOpcional(valor: unknown, max: number, campo: string): string | null {
+  if (valor === undefined || valor === null || valor === "") return null;
+  if (typeof valor !== "string" || valor.trim().length > max) {
+    throw new AppError(`${campo} admite hasta ${max} caracteres`, 400);
+  }
+  return valor.trim() || null;
+}
+
+/** Valida los datos de un torneo, tanto al crearlo como al modificarlo. */
+function validarDatosTorneo(data: {
+  nombre: unknown;
+  costo: unknown;
+  valor: unknown;
+  max: unknown;
+  inicio: unknown;
+  fin: unknown;
+}) {
+  const nombre = typeof data.nombre === "string" ? data.nombre.trim() : "";
+  if (!nombre || nombre.length > 100) {
+    throw new AppError("El nombre es obligatorio y admite hasta 100 caracteres", 400);
+  }
+  const costo = Number(data.costo);
+  const valor = Number(data.valor);
+  for (const [monto, campo] of [[costo, "costo de inscripción"], [valor, "valor por partido"]] as const) {
+    if (!Number.isFinite(monto) || monto < 0 || monto > 99999999) {
+      throw new AppError(`El ${campo} debe ser un número mayor o igual a 0`, 400);
+    }
+  }
+  const max = Number(data.max);
+  if (!Number.isInteger(max) || max < 2 || max > 32) {
+    throw new AppError("La cantidad máxima de equipos debe estar entre 2 y 32", 400);
+  }
+  const inicio = validarFecha(data.inicio, "fecha de inicio");
+  const fin = validarFecha(data.fin, "fecha de finalización");
+  // Las inscripciones cierran el día de inicio: si fuera hoy, nadie podría anotarse.
+  if (inicio <= hoyArgentina()) {
+    throw new AppError(
+      "La fecha de inicio debe ser posterior a hoy para que los equipos puedan inscribirse",
+      400,
+    );
+  }
+  if (fin <= inicio) {
+    throw new AppError("La fecha de finalización debe ser posterior al inicio", 400);
+  }
+  return { nombre, costo, valor, max, inicio, fin };
+}
 
 export interface CreateTorneoDTO {
   nombre: string;
@@ -24,6 +93,7 @@ export interface CreateTorneoDTO {
   fechaFin?: string;
   fecha_fin?: string;
   reglamento?: string;
+  premio?: string;
 }
 
 export class TorneosService {
@@ -82,47 +152,56 @@ export class TorneosService {
       throw new AppError("Todos los campos del torneo son obligatorios", 400);
     }
 
-    if (maxEquipos < 2) {
-      throw new AppError(
-        "La cantidad máxima de equipos debe ser al menos 2",
-        400,
-      );
+    const deporteNorm = sinAcentos(String(deporte)) as CreateTorneoDTO["deporte"];
+    const limites = LIMITES_PLANTEL[deporteNorm];
+    if (!limites) {
+      throw new AppError("El deporte indicado no es válido", 400);
     }
-
-    const deporteNorm = deporte.replace("ú", "u").replace("á", "a");
-    const minJugadores =
-      data.minJugadoresEquipo ??
-      data.min_jugadores_equipo ??
-      (deporteNorm === "Futbol 5" ? 5 : deporteNorm === "Padel" ? 2 : 7);
-    const maxJugadores =
-      data.maxJugadoresEquipo ??
-      data.max_jugadores_equipo ??
-      (deporteNorm === "Futbol 5" ? 12 : deporteNorm === "Padel" ? 4 : 16);
-    const fechaInicio =
-      data.fechaInicio ??
-      data.fecha_inicio ??
-      new Date().toISOString().slice(0, 10);
-    const defaultFin = new Date(Date.now() + 45 * 24 * 60 * 60 * 1000)
-      .toISOString()
-      .slice(0, 10);
-    const fechaFin = data.fechaFin ?? data.fecha_fin ?? defaultFin;
+    const minJugadores = Number(
+      data.minJugadoresEquipo ?? data.min_jugadores_equipo ?? limites.min,
+    );
+    const maxJugadores = Number(
+      data.maxJugadoresEquipo ?? data.max_jugadores_equipo ?? limites.max,
+    );
+    if (
+      !Number.isInteger(minJugadores) ||
+      !Number.isInteger(maxJugadores) ||
+      minJugadores < 1 ||
+      maxJugadores < minJugadores ||
+      maxJugadores > 40
+    ) {
+      throw new AppError("Los límites de jugadores por equipo no son válidos", 400);
+    }
+    const inicioPedido =
+      data.fechaInicio ?? data.fecha_inicio ?? sumarDias(hoyArgentina(), 7);
+    const v = validarDatosTorneo({
+      nombre,
+      costo: costoInscripcion,
+      valor: valorPartido,
+      max: maxEquipos,
+      inicio: inicioPedido,
+      fin: data.fechaFin ?? data.fecha_fin ?? sumarDias(soloFecha(inicioPedido), 45),
+    });
+    const premio = validarTextoOpcional(data.premio, 255, "El premio");
+    const reglamento = validarTextoOpcional(data.reglamento, 5000, "El reglamento");
 
     if (isDbConnected()) {
       const pool = getPool()!;
       const [result]: any = await pool.query(
-        `INSERT INTO torneo (nombre, deporte, costo_inscripcion, valor_partido, max_equipos, min_jugadores_equipo, max_jugadores_equipo, fecha_inicio, fecha_fin, estado, reglamento)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'INSCRIPCION_ABIERTA', ?)`,
+        `INSERT INTO torneo (nombre, deporte, costo_inscripcion, valor_partido, max_equipos, min_jugadores_equipo, max_jugadores_equipo, fecha_inicio, fecha_fin, estado, reglamento, premio)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'INSCRIPCION_ABIERTA', ?, ?)`,
         [
-          nombre,
+          v.nombre,
           deporteNorm,
-          costoInscripcion,
-          valorPartido,
-          maxEquipos,
+          v.costo,
+          v.valor,
+          v.max,
           minJugadores,
           maxJugadores,
-          fechaInicio,
-          fechaFin,
-          data.reglamento || null,
+          v.inicio,
+          v.fin,
+          reglamento,
+          premio,
         ],
       );
       const torneoId = result.insertId;
@@ -140,17 +219,18 @@ export class TorneosService {
           : 1;
       const newTorneo: TorneoModel = {
         id: newId,
-        nombre,
-        deporte,
-        costo_inscripcion: costoInscripcion,
-        valor_partido: valorPartido,
-        max_equipos: maxEquipos,
+        nombre: v.nombre,
+        deporte: deporteNorm,
+        costo_inscripcion: v.costo,
+        valor_partido: v.valor,
+        max_equipos: v.max,
         min_jugadores_equipo: minJugadores,
         max_jugadores_equipo: maxJugadores,
-        fecha_inicio: fechaInicio,
-        fecha_fin: fechaFin,
+        fecha_inicio: v.inicio,
+        fecha_fin: v.fin,
         estado: "INSCRIPCION_ABIERTA",
-        reglamento: data.reglamento,
+        reglamento: reglamento ?? undefined,
+        premio,
       };
       store.torneos.push(newTorneo);
 
@@ -170,6 +250,54 @@ export class TorneosService {
   }
 
   /**
+   * RF-07: Modificación de un torneo mientras sus inscripciones están abiertas
+   */
+  async update(id: number, data: Partial<CreateTorneoDTO>, adminId: number) {
+    await enTransaccion(async (conn) => {
+      const [rows]: any = await conn.query("SELECT * FROM torneo WHERE id = ? FOR UPDATE", [id]);
+      if (!rows.length) throw new AppError("Torneo no encontrado", 404);
+      const t = rows[0];
+      if (t.estado !== "INSCRIPCION_ABIERTA") {
+        throw new AppError(
+          "Solo se pueden modificar torneos con inscripciones abiertas y sin fixture",
+          409,
+        );
+      }
+      const v = validarDatosTorneo({
+        nombre: data.nombre ?? t.nombre,
+        costo: data.costoInscripcion ?? data.costo_inscripcion ?? t.costo_inscripcion,
+        valor: data.valorPartido ?? data.valor_partido ?? t.valor_partido,
+        max: data.maxEquipos ?? data.max_equipos ?? t.max_equipos,
+        inicio: data.fechaInicio ?? data.fecha_inicio ?? t.fecha_inicio,
+        fin: data.fechaFin ?? data.fecha_fin ?? t.fecha_fin,
+      });
+      const [eq]: any = await conn.query(
+        "SELECT COUNT(*) AS cnt FROM equipo WHERE fk_torneo_id = ?",
+        [id],
+      );
+      if (v.max < Number(eq[0].cnt)) {
+        throw new AppError(
+          `El cupo no puede ser menor a los ${eq[0].cnt} equipos ya inscriptos`,
+          409,
+        );
+      }
+      const premio =
+        data.premio === undefined ? t.premio : validarTextoOpcional(data.premio, 255, "El premio");
+      const reglamento =
+        data.reglamento === undefined
+          ? t.reglamento
+          : validarTextoOpcional(data.reglamento, 5000, "El reglamento");
+      await conn.query(
+        `UPDATE torneo SET nombre = ?, costo_inscripcion = ?, valor_partido = ?, max_equipos = ?,
+           fecha_inicio = ?, fecha_fin = ?, premio = ?, reglamento = ? WHERE id = ?`,
+        [v.nombre, v.costo, v.valor, v.max, v.inicio, v.fin, premio, reglamento, id],
+      );
+      await auditar(conn, adminId, "MODIFICAR_TORNEO", "torneo", id, data);
+    });
+    return this.getById(id);
+  }
+
+  /**
    * RF-09: Generación automática de fixture Round-Robin
    * Cierra inscripciones, genera cruces de liga todos contra todos en transacción atómica.
    */
@@ -184,12 +312,6 @@ export class TorneosService {
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
         .trim();
-    const formatLocalDate = (d: Date) => {
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, "0");
-      const day = String(d.getDate()).padStart(2, "0");
-      return `${y}-${m}-${day}`;
-    };
     const torneo = await this.getById(torneoId);
     if (!torneo) {
       throw new AppError("Torneo no encontrado", 404);
@@ -211,6 +333,26 @@ export class TorneosService {
         [torneoId],
       );
       equipos = eqRows;
+
+      // Cada equipo debe tener confirmado el mínimo de jugadores (RF-08 / RF-15)
+      const [planteles]: any = await pool.query(
+        `SELECT e.nombre, SUM(ej.estado_invitacion = 'ACEPTADA') AS aceptados
+         FROM equipo e LEFT JOIN equipo_jugador ej ON ej.fk_equipo_id = e.id
+         WHERE e.fk_torneo_id = ? GROUP BY e.id, e.nombre`,
+        [torneoId],
+      );
+      const incompletos = planteles.filter(
+        (e: any) => Number(e.aceptados ?? 0) < Number(torneo.min_jugadores_equipo),
+      );
+      if (incompletos.length > 0) {
+        throw new AppError(
+          `Hay equipos sin el mínimo de ${torneo.min_jugadores_equipo} jugadores confirmados: ${incompletos
+            .map((e: any) => `${e.nombre} (${Number(e.aceptados ?? 0)})`)
+            .join(", ")}. Deben aceptar sus invitaciones o podés retirar el equipo del torneo.`,
+          409,
+        );
+      }
+
       const [cRows]: any = await pool.query(
         "SELECT id, deporte FROM cancha WHERE activa = true ORDER BY id ASC",
       );
@@ -254,27 +396,20 @@ export class TorneosService {
     const partidosPorFecha = n / 2;
 
     // Respetar la fecha de inicio configurada para el torneo.
-    const fechaInicioTorneo =
-      torneo.fecha_inicio instanceof Date
-        ? formatLocalDate(torneo.fecha_inicio)
-        : String(torneo.fecha_inicio ?? "").slice(0, 10);
-
-    const hoyArgentina = new Intl.DateTimeFormat("sv-SE", {
-      timeZone: "America/Argentina/Buenos_Aires",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date());
+    const fechaInicioTorneo = soloFecha(torneo.fecha_inicio);
+    const hoy = hoyArgentina();
 
     // Si no se especifica una fecha, usar la posterior
     // entre el día actual y el inicio del torneo.
     const cleanInicio = fechaInicioStr
-      ? fechaInicioStr.includes("T")
-        ? fechaInicioStr.split("T")[0]
-        : fechaInicioStr.trim()
-      : fechaInicioTorneo > hoyArgentina
+      ? validarFecha(fechaInicioStr, "fecha de inicio")
+      : fechaInicioTorneo > hoy
         ? fechaInicioTorneo
-        : hoyArgentina;
+        : sumarDias(hoy, 1);
+
+    if (cleanInicio <= hoy) {
+      throw new AppError("El fixture no puede comenzar hoy ni en el pasado", 400);
+    }
 
     if (fechaInicioTorneo && cleanInicio < fechaInicioTorneo) {
       throw new AppError(
@@ -283,33 +418,11 @@ export class TorneosService {
       );
     }
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanInicio)) {
-      throw new AppError("Formato de fecha inválido (use YYYY-MM-DD)", 400);
-    }
-
-    const [iy, im, iday] = cleanInicio.split("-").map(Number);
-    const baseDate = new Date(iy, im - 1, iday);
-
-    if (
-      Number.isNaN(baseDate.getTime()) ||
-      baseDate.getFullYear() !== iy ||
-      baseDate.getMonth() !== im - 1 ||
-      baseDate.getDate() !== iday
-    ) {
-      throw new AppError("Fecha de inicio inválida para el fixture", 400);
-    }
-
     // Ajustar fecha base al sábado correspondiente (RF-06)
-    const dow = baseDate.getDay();
-    if (dow !== 6) {
-      const daysUntilSaturday = (6 - dow + 7) % 7;
-      baseDate.setDate(baseDate.getDate() + daysUntilSaturday);
-    }
+    const baseDate = sumarDias(cleanInicio, (6 - diaSemana(cleanInicio) + 7) % 7);
     const canchaIds = canchas.map((c) => c.id);
-    const minFecha = formatLocalDate(baseDate);
-    const maxDate = new Date(baseDate);
-    maxDate.setDate(maxDate.getDate() + (totalFechas + 4) * 7);
-    const maxFecha = formatLocalDate(maxDate);
+    const minFecha = baseDate;
+    const maxFecha = sumarDias(baseDate, (totalFechas + 1) * 7);
     // Pre-cargar turnos ocupados por otros torneos o reservas confirmadas
     if (isDbConnected()) {
       const pool = getPool()!;
@@ -352,14 +465,17 @@ export class TorneosService {
         }
       }
     }
-    const buscarSlotLibre = (fechaStr: string) => {
-      for (let h = 18; h <= 23; h++) {
-        const hhmm = `${String(h).padStart(2, "0")}:00`;
-        for (const cId of canchaIds) {
-          const key = `${cId}|${fechaStr}|${hhmm}`;
-          if (!ocupados.has(key)) {
-            ocupados.add(key);
-            return { canchaId: cId, hora: `${hhmm}:00` };
+    // Primero el sábado de 18 a 23 hs; si no alcanza, continúa el domingo en la misma franja.
+    const buscarSlotLibre = (sabado: string) => {
+      for (const fecha of [sabado, sumarDias(sabado, 1)]) {
+        for (let h = HORA_INICIO_PARTIDOS_TORNEO; h <= 23; h++) {
+          const hhmm = `${String(h).padStart(2, "0")}:00`;
+          for (const cId of canchaIds) {
+            const key = `${cId}|${fecha}|${hhmm}`;
+            if (!ocupados.has(key)) {
+              ocupados.add(key);
+              return { canchaId: cId, fecha, hora: `${hhmm}:00` };
+            }
           }
         }
       }
@@ -376,9 +492,7 @@ export class TorneosService {
       estado: "PROGRAMADO";
     }> = [];
     for (let round = 0; round < totalFechas; round++) {
-      const roundDate = new Date(baseDate);
-      roundDate.setDate(roundDate.getDate() + round * 7);
-      const fechaStr = formatLocalDate(roundDate);
+      const fechaStr = sumarDias(baseDate, round * 7);
       for (let match = 0; match < partidosPorFecha; match++) {
         const homeIdx = (round + match) % (n - 1);
         let awayIdx = (n - 1 - match + round) % (n - 1);
@@ -401,7 +515,7 @@ export class TorneosService {
           const slot = buscarSlotLibre(fechaStr);
           if (!slot) {
             throw new AppError(
-              `No hay suficientes canchas u horarios libres (18:00–23:00) el sábado ${fechaStr} para programar la Fecha ${round + 1}`,
+              `No hay suficientes canchas u horarios libres (18:00–23:00) el fin de semana del ${formatoFecha(fechaStr)} para programar la Fecha ${round + 1}`,
               409,
             );
           }
@@ -411,18 +525,21 @@ export class TorneosService {
             localId: teamA.id,
             visitanteId: teamB.id,
             numeroFecha: round + 1,
-            fecha: fechaStr,
+            fecha: slot.fecha,
             hora: slot.hora,
             estado: "PROGRAMADO",
           });
         }
       }
     }
+    const ultimaFecha = fixtureGenerated.reduce(
+      (max, partido) => (partido.fecha > max ? partido.fecha : max),
+      "",
+    );
+
     if (isDbConnected()) {
-      const pool = getPool()!;
-      const conn = await pool.getConnection();
       try {
-        await conn.beginTransaction();
+        await enTransaccion(async (conn) => {
         // Bloquear fila del torneo hasta terminar todo el fixture
         const [tRows]: any = await conn.query(
           "SELECT estado FROM torneo WHERE id = ? FOR UPDATE",
@@ -438,6 +555,19 @@ export class TorneosService {
           );
         }
 
+        const [eqActuales]: any = await conn.query(
+          "SELECT id FROM equipo WHERE fk_torneo_id = ? ORDER BY id ASC",
+          [torneoId],
+        );
+        if (
+          eqActuales.map((e: any) => e.id).join() !==
+          equipos.map((e) => e.id).join()
+        ) {
+          throw new AppError(
+            "La lista de equipos cambió mientras se generaba el fixture. Reintentá.",
+            409,
+          );
+        }
         // Bloquear las canchas seleccionadas para evitar
         // que se reserven mientras guardamos el fixture.
         const canchasDelFixture = [
@@ -512,9 +642,18 @@ export class TorneosService {
             ],
           );
         }
-        await conn.query('UPDATE torneo SET estado = "EN_CURSO" WHERE id = ?', [
-          torneoId,
-        ]);
+        // Si la liga necesita más fechas que las previstas, se extiende la finalización.
+        await conn.query(
+          "UPDATE torneo SET estado = 'EN_CURSO', fecha_fin = GREATEST(COALESCE(fecha_fin, ?), ?) WHERE id = ?",
+          [ultimaFecha, ultimaFecha, torneoId],
+        );
+        await notificar(
+          conn,
+          await jugadoresDeEquipos(conn, equipos.map((e) => e.id)),
+          "Fixture Publicado",
+          `Ya está disponible el fixture de ${torneo.nombre}. La primera fecha se juega el fin de semana del ${formatoFecha(baseDate)}.`,
+          "TorneoFixture",
+        );
         await conn.query(
           'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "GENERAR_FIXTURE", "torneo", ?, ?)',
           [
@@ -526,9 +665,8 @@ export class TorneosService {
             }),
           ],
         );
-        await conn.commit();
+        });
       } catch (err: any) {
-        await conn.rollback();
         if (err?.code === "ER_DUP_ENTRY") {
           throw new AppError(
             "Conflicto de horario en cancha al guardar el fixture. Reintentá nuevamente.",
@@ -536,8 +674,6 @@ export class TorneosService {
           );
         }
         throw err;
-      } finally {
-        conn.release();
       }
     } else {
       torneo.estado = "EN_CURSO";
@@ -598,7 +734,7 @@ export class TorneosService {
       const pool = getPool()!;
       // Ejecutar cálculo automático o consulta ordenada
       const [equipos]: any = await pool.query(
-        `SELECT id, nombre, puntos, partidos_jugados, partidos_ganados, partidos_empatados, partidos_perdidos, goles_favor, goles_contra, diferencia_goles
+        `SELECT id, nombre, puntos, partidos_jugados, partidos_ganados, partidos_empatados, partidos_perdidos, goles_favor, goles_contra, diferencia_goles, puntos_penalizacion
          FROM equipo
          WHERE fk_torneo_id = ?
          ORDER BY puntos DESC, diferencia_goles DESC, goles_favor DESC, nombre ASC`,
@@ -622,8 +758,9 @@ export class TorneosService {
     if (isDbConnected()) {
       const pool = getPool()!;
       const [rows]: any = await pool.query(
-        `SELECT p.*, COALESCE(c.nombre, 'Fecha Libre') as cancha_nombre, el.nombre as equipo_local, ev.nombre as equipo_visitante, u.nombre as arbitro_nombre
+        `SELECT p.*, COALESCE(c.nombre, IF(p.fk_equipo_visitante_id IS NULL, 'Fecha Libre', 'Sin cancha asignada')) as cancha_nombre, t.deporte as torneo_deporte, t.nombre as torneo_nombre, el.nombre as equipo_local, ev.nombre as equipo_visitante, u.nombre as arbitro_nombre
          FROM partido p
+         JOIN torneo t ON p.fk_torneo_id = t.id
          LEFT JOIN cancha c ON p.fk_cancha_id = c.id
          JOIN equipo el ON p.fk_equipo_local_id = el.id
          LEFT JOIN equipo ev ON p.fk_equipo_visitante_id = ev.id
@@ -655,6 +792,62 @@ export class TorneosService {
         })
         .sort((a, b) => a.numero_fecha - b.numero_fecha);
     }
+  }
+
+  /**
+   * RF-21: Estadísticas del torneo (goleadores, tarjetas y rendimiento de equipos)
+   */
+  async getEstadisticas(torneoId: number) {
+    const torneo = await this.getById(torneoId);
+    const pool = getPool()!;
+    const [goleadores]: any = await pool.query(
+      `SELECT u.id AS jugador_id, u.nombre AS jugador, e.nombre AS equipo, SUM(g.cantidad) AS goles,
+              COUNT(*) AS partidos_con_gol
+       FROM gol_partido g
+       JOIN partido p ON p.id = g.fk_partido_id AND p.estado = 'DISPUTADO'
+       JOIN usuario u ON u.id = g.fk_usuario_id
+       JOIN equipo e ON e.id = g.fk_equipo_id
+       WHERE p.fk_torneo_id = ?
+       GROUP BY u.id, u.nombre, e.id, e.nombre
+       ORDER BY goles DESC, u.nombre ASC LIMIT 50`,
+      [torneoId],
+    );
+    const [tarjetas]: any = await pool.query(
+      `SELECT u.id AS jugador_id, u.nombre AS jugador, e.nombre AS equipo,
+              SUM(s.tipo_sancion = 'Tarjeta Amarilla') AS amarillas,
+              SUM(s.tipo_sancion = 'Tarjeta Roja') AS rojas
+       FROM sancion s
+       JOIN partido p ON p.id = s.fk_partido_id
+       JOIN usuario u ON u.id = s.fk_usuario_id
+       LEFT JOIN (
+         SELECT ej.fk_usuario_id, eq.fk_torneo_id, MIN(eq.nombre) AS nombre
+         FROM equipo_jugador ej JOIN equipo eq ON eq.id = ej.fk_equipo_id
+         WHERE ej.estado_invitacion = 'ACEPTADA' GROUP BY ej.fk_usuario_id, eq.fk_torneo_id
+       ) e ON e.fk_usuario_id = u.id AND e.fk_torneo_id = p.fk_torneo_id
+       WHERE p.fk_torneo_id = ? AND s.tipo_sancion IN ('Tarjeta Amarilla', 'Tarjeta Roja')
+       GROUP BY u.id, u.nombre, e.nombre
+       ORDER BY rojas DESC, amarillas DESC, u.nombre ASC LIMIT 50`,
+      [torneoId],
+    );
+    const equipos: any = await this.getTablaPosiciones(torneoId);
+    const jugados = equipos.filter((e: any) => e.partidos_jugados > 0);
+    const mejor = (campo: string, mayor: boolean) =>
+      [...jugados].sort((a, b) => (mayor ? b[campo] - a[campo] : a[campo] - b[campo]))[0] ?? null;
+    const resumir = (e: any, campo: string) =>
+      e ? { equipo: e.nombre, valor: Number(e[campo]) } : null;
+    return {
+      torneoId,
+      deporte: torneo.deporte,
+      goleadores: goleadores.map((g: any) => ({ ...g, goles: Number(g.goles) })),
+      tarjetas: tarjetas.map((t: any) => ({
+        ...t,
+        amarillas: Number(t.amarillas),
+        rojas: Number(t.rojas),
+      })),
+      mejorAtaque: resumir(mejor("goles_favor", true), "goles_favor"),
+      mejorDefensa: resumir(mejor("goles_contra", false), "goles_contra"),
+      masVictorias: resumir(mejor("partidos_ganados", true), "partidos_ganados"),
+    };
   }
 
   /**
@@ -703,16 +896,24 @@ export class TorneosService {
       }
 
       // Proceder con la eliminación física segura
-      await pool.query("DELETE FROM torneo WHERE id = ?", [id]);
-
-      await pool.query(
-        'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "ELIMINAR_TORNEO", "torneo", ?, ?)',
-        [
-          adminId,
-          id,
-          JSON.stringify({ nombre: torneo.nombre, deporte: torneo.deporte }),
-        ],
-      );
+      await enTransaccion(async (conn) => {
+        const [capitanes]: any = await conn.query(
+          "SELECT fk_capitan_id AS id FROM equipo WHERE fk_torneo_id = ?",
+          [id],
+        );
+        await conn.query("DELETE FROM torneo WHERE id = ?", [id]);
+        await notificar(
+          conn,
+          capitanes.map((c: any) => c.id),
+          "Torneo Eliminado",
+          `La administración eliminó el torneo ${torneo.nombre}. Tu inscripción quedó sin efecto y se reintegra su costo.`,
+          "TorneoEliminado",
+        );
+        await auditar(conn, adminId, "ELIMINAR_TORNEO", "torneo", id, {
+          nombre: torneo.nombre,
+          deporte: torneo.deporte,
+        });
+      });
     } else {
       const disputados = store.partidos.filter(
         (p) => p.fk_torneo_id === id && p.estado === "DISPUTADO",
@@ -777,23 +978,34 @@ export class TorneosService {
     if (torneo.estado === "CANCELADO") {
       throw new AppError("El torneo ya se encuentra cancelado", 400);
     }
+    if (torneo.estado === "FINALIZADO") {
+      throw new AppError("No se puede cancelar un torneo finalizado", 409);
+    }
 
     if (isDbConnected()) {
-      const pool = getPool()!;
-      await pool.query('UPDATE torneo SET estado = "CANCELADO" WHERE id = ?', [
-        id,
-      ]);
-      await pool.query(
-        'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "CANCELAR_TORNEO", "torneo", ?, ?)',
-        [
-          adminId,
-          id,
-          JSON.stringify({
-            nombre: torneo.nombre,
-            motivo: motivo || "Cancelado por administración",
-          }),
-        ],
-      );
+      await enTransaccion(async (conn) => {
+        await conn.query("UPDATE torneo SET estado = 'CANCELADO' WHERE id = ?", [id]);
+        // Los partidos pendientes se suspenden y liberan su cancha para reservas.
+        await conn.query(
+          "UPDATE partido SET estado = 'SUSPENDIDO', fk_cancha_id = NULL WHERE fk_torneo_id = ? AND estado <> 'DISPUTADO'",
+          [id],
+        );
+        const [equipos]: any = await conn.query(
+          "SELECT id FROM equipo WHERE fk_torneo_id = ?",
+          [id],
+        );
+        await notificar(
+          conn,
+          await jugadoresDeEquipos(conn, equipos.map((e: any) => e.id)),
+          "Torneo Cancelado",
+          `El torneo ${torneo.nombre} fue cancelado por la administración.${motivo ? ` Motivo: ${motivo}` : ""}`,
+          "TorneoCancelado",
+        );
+        await auditar(conn, adminId, "CANCELAR_TORNEO", "torneo", id, {
+          nombre: torneo.nombre,
+          motivo: motivo || "Cancelado por administración",
+        });
+      });
     } else {
       const t = store.torneos.find((item) => item.id === id);
       if (t) t.estado = "CANCELADO";

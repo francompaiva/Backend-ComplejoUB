@@ -17,3 +17,9 @@ export const DIAS_SUSPENSION_INASISTENCIA = 14;
 
 // Hora base de inicio para encuentros de torneos en fines de semana (RF-06, RF-09)
 export const HORA_INICIO_PARTIDOS_TORNEO = 18;
+
+// Cantidad máxima de días de anticipación para reservar un turno
+export const MAX_DIAS_ANTICIPACION_RESERVA = 90;
+
+// Minutos de prioridad que tiene el primero de la lista de espera cuando se libera un turno (RF-24)
+export const MINUTOS_PRIORIDAD_LISTA_ESPERA = 30;

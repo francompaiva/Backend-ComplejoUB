@@ -9,7 +9,9 @@
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
     "test": "tsx --test src/__tests__/business-rules.test.ts",
+    "test:integracion": "tsx --test --test-timeout=120000 src/__tests__/integracion.test.ts",
     "seed": "tsx src/scripts/seed.ts",
+    "db:migrate": "tsx src/scripts/migrate.ts",
     "db:setup": "tsx src/scripts/setup-db.ts",
     "db:schema": "tsx src/scripts/setup-db.ts --schema-only",
     "db:seed": "tsx src/scripts/setup-db.ts --seed-only"

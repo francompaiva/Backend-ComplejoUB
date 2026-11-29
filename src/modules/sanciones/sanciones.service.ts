@@ -1,5 +1,8 @@
 import { AppError } from '../../middlewares/error.middleware.js';
 import { isDbConnected, getPool } from '../../config/database.js';
+import { enTransaccion } from '../../utils/transaccion.js';
+import { auditar, notificar } from '../../utils/notificar.js';
+import { validarId } from '../../utils/fechas.js';
 import { store, SancionModel } from '../../config/in-memory-store.js';
 
 export interface CreateSancionDTO {
@@ -10,15 +13,17 @@ export interface CreateSancionDTO {
 }
 
 export class SancionesService {
-  async getAll(usuarioId?: number, partidoId?: number) {
+  async getAll(usuarioId?: number, partidoId?: number, creadorId?: number) {
     if (isDbConnected()) {
       const pool = getPool()!;
       let query = `
-        SELECT s.*, u.nombre as usuario_nombre, u.email as usuario_email,
-               cp.nombre as creador_nombre, cp.rol as creador_rol
+        SELECT s.*, u.nombre as usuario_nombre,
+               cp.nombre as creador_nombre, cp.rol as creador_rol, t.nombre as torneo_nombre
         FROM sancion s
         JOIN usuario u ON s.fk_usuario_id = u.id
         JOIN usuario cp ON s.fk_creado_por_id = cp.id
+        LEFT JOIN partido p ON p.id = s.fk_partido_id
+        LEFT JOIN torneo t ON t.id = p.fk_torneo_id
         WHERE 1=1
       `;
       const params: any[] = [];
@@ -30,7 +35,11 @@ export class SancionesService {
         query += ' AND s.fk_partido_id = ?';
         params.push(partidoId);
       }
-      query += ' ORDER BY s.fecha_sancion DESC';
+      if (creadorId) {
+        query += ' AND s.fk_creado_por_id = ?';
+        params.push(creadorId);
+      }
+      query += ' ORDER BY s.fecha_sancion DESC, s.id DESC LIMIT 200';
       const [rows] = await pool.query(query, params);
       return rows;
     } else {
@@ -52,33 +61,54 @@ export class SancionesService {
     }
   }
 
-  async create(data: CreateSancionDTO, creadorId: number) {
-    const { usuarioId, partidoId, tipoSancion, descripcion } = data;
-    if (!usuarioId || !tipoSancion || !descripcion) {
+  async create(data: CreateSancionDTO, creadorId: number, creadorRol = '') {
+    const tipoSancion = typeof data.tipoSancion === 'string' ? data.tipoSancion.trim() : '';
+    const descripcion = typeof data.descripcion === 'string' ? data.descripcion.trim() : '';
+    if (!data.usuarioId || !tipoSancion || !descripcion) {
       throw new AppError('Usuario, tipo de sanción y descripción son requeridos', 400);
     }
+    if (tipoSancion.length > 50 || descripcion.length > 1000) {
+      throw new AppError('El tipo de sanción o la descripción son demasiado extensos', 400);
+    }
+    const usuarioId = validarId(data.usuarioId, 'usuario');
+    const partidoId = data.partidoId ? validarId(data.partidoId, 'partido') : undefined;
 
     if (isDbConnected()) {
-      const pool = getPool()!;
-      const [res]: any = await pool.query(
-        'INSERT INTO sancion (fk_usuario_id, fk_partido_id, tipo_sancion, descripcion, fecha_sancion, fk_creado_por_id) VALUES (?, ?, ?, ?, NOW(), ?)',
-        [usuarioId, partidoId || null, tipoSancion, descripcion, creadorId]
-      );
+      return enTransaccion(async (conn) => {
+        const [uRows]: any = await conn.query('SELECT id FROM usuario WHERE id = ?', [usuarioId]);
+        if (!uRows.length) throw new AppError('El usuario indicado no existe', 404);
+        if (creadorRol === 'Arbitro') {
+          const [pRows]: any = await conn.query(
+            `SELECT 1 FROM partido p JOIN equipo_jugador ej ON ej.fk_equipo_id IN (p.fk_equipo_local_id, p.fk_equipo_visitante_id)
+             WHERE p.id = ? AND p.fk_arbitro_id = ? AND ej.fk_usuario_id = ? LIMIT 1`,
+            [partidoId ?? 0, creadorId, usuarioId]
+          );
+          if (!pRows.length) throw new AppError('Solo podés sancionar jugadores de un partido que dirigís', 403);
+        }
+        const [res]: any = await conn.query(
+          'INSERT INTO sancion (fk_usuario_id, fk_partido_id, tipo_sancion, descripcion, fecha_sancion, fk_creado_por_id) VALUES (?, ?, ?, ?, NOW(), ?)',
+          [usuarioId, partidoId || null, tipoSancion, descripcion, creadorId]
+        );
 
-      // Notificación al usuario sancionado (RF-23)
-      await pool.query(
-        'INSERT INTO notificacion (fk_usuario_id, titulo, mensaje, tipo) VALUES (?, "Registro Disciplinario / Sanción", ?, "Sancion")',
-        [usuarioId, `Se ha registrado una sanción disciplinaria (${tipoSancion}): ${descripcion}`]
-      );
+        // Notificación al usuario sancionado (RF-23)
+        await notificar(
+          conn,
+          [usuarioId],
+          'Registro Disciplinario / Sanción',
+          `Se registró una sanción (${tipoSancion}): ${descripcion}`,
+          'Sancion'
+        );
+        await auditar(conn, creadorId, 'REGISTRAR_SANCION', 'sancion', res.insertId, { usuarioId, partidoId, tipoSancion });
 
-      return {
-        id: res.insertId,
-        usuarioId,
-        partidoId,
-        tipoSancion,
-        descripcion,
-        fecha: new Date().toISOString(),
-      };
+        return {
+          id: res.insertId,
+          usuarioId,
+          partidoId,
+          tipoSancion,
+          descripcion,
+          fecha: new Date().toISOString(),
+        };
+      });
     } else {
       const newId = store.sanciones.length > 0 ? Math.max(...store.sanciones.map(s => s.id)) + 1 : 1;
       const sancion: SancionModel = {

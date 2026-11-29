@@ -12,7 +12,7 @@ El sistema administra el ciclo de vida completo de alquileres de canchas (turnos
 * **Lenguaje:** [TypeScript 5](https://www.typescriptlang.org/)
 * **Framework Web:** [Express 4](https://expressjs.com/)
 * **Base de Datos:** MySQL 8.0+ relacional con motor InnoDB (vía `mysql2/promise` con Connection Pooling)
-* **Persistencia Dual (Fallback):** Store en memoria reactivo para desarrollo ágil y evaluación sin dependencias obligatorias
+* **Conexión resiliente:** Reintentos automáticos para bases que se suspenden por inactividad (Railway)
 * **Seguridad y Autenticación:** JWT (JSON Web Tokens), Bcrypt (hashing de contraseñas), CORS, RBAC (Role-Based Access Control)
 * **Testing:** Node.js Native Test Runner ejecutado con `tsx` para TypeScript sin etapa de compilación intermedia
 * **Contenedores:** Docker & Docker Compose
@@ -60,11 +60,12 @@ Backend-ComplejoUB/
 
 ---
 
-## ⚡ Persistencia Híbrida Inteligente (Dual-Mode)
+## ⚡ Persistencia y conexión con MySQL
 
-Una de las principales fortalezas arquitectónicas del proyecto para su evaluación:
-1. **Modo MySQL 8 (Producción / Integración):** Si el motor MySQL está corriendo, el backend se conecta automáticamente mediante un pool de conexiones y delega integridad referencial, triggers y stored procedures al motor relacional.
-2. **Modo En-Memoria (Demostración / Testing):** Si la base de datos no está disponible o se corre en un entorno sin MySQL instalado, el backend **no falla ni se detiene**; activa de manera transparente el almacén en memoria ([src/config/in-memory-store.ts](file:///c:/Users/seba/Backend-ComplejoUB/src/config/in-memory-store.ts)) con los datos precargados idénticos a las semillas oficiales.
+* Toda operación se guarda en **MySQL 8**. Si la base está suspendida, la API la despierta y espera hasta 25 segundos; si no responde, devuelve `503` y **nunca simula** que guardó.
+* Al conectar se aplican **migraciones aditivas** (`src/config/migraciones.ts`): agregan columnas o tablas faltantes sin borrar datos.
+* `GET /health` informa el último estado conocido sin despertar la base; `GET /health/db` la consulta activamente.
+* El almacén en memoria existe únicamente para las pruebas unitarias (`npm test`).
 
 ---
 
@@ -121,8 +122,12 @@ mysql -u root -p < database/seeds.sql
 mysql -u root -p < database/procedures_and_triggers.sql
 ```
 
-#### Opción C — Sin Base de Datos (Evaluación Inmediata):
-No requiere ejecutar ningún comando de base de datos. El servidor iniciará automáticamente en **modo en-memoria**.
+#### Opción C — Script del proyecto:
+```bash
+npm run db:setup     # Crea esquema, triggers y datos de prueba en una base vacía
+npm run db:migrate   # Actualiza una base existente sin borrar datos
+```
+`db:setup` se niega a ejecutarse sobre una base con tablas, salvo que se agregue `-- --borrar-datos`.
 
 ---
 
@@ -152,8 +157,11 @@ npm start
 El proyecto cuenta con una suite de pruebas unitarias y de integración que validan el cumplimiento riguroso de las reglas de negocio de la cátedra:
 
 ```bash
-npm test
+npm test                   # Reglas de negocio, sin base de datos
+npm run test:integracion   # API completa contra MySQL
 ```
+
+Las de integración requieren una base descartable cuyo nombre termine en `_test` (se borra y recrea), indicada con `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_USER`, `TEST_DB_PASSWORD` y `TEST_DB_NAME`.
 
 ### Reglas Verificadas en los Tests:
 * **RF-03:** Cálculo exacto del 30% del costo total como seña obligatoria al reservar un turno de 1 hora.
@@ -167,7 +175,7 @@ npm test
 
 ## 🔑 Credenciales de Prueba (Seeds)
 
-Todas las cuentas de prueba tienen asignada la contraseña: **`password123`**
+Las cuentas de prueba usan la contraseña definida en la variable `INITIAL_SEED_PASSWORD` (mínimo 8 caracteres), que no se publica en el repositorio.
 
 | Rol | Correo Electrónico | Descripción de Uso |
 | :--- | :--- | :--- |
@@ -194,14 +202,17 @@ Todas las cuentas de prueba tienen asignada la contraseña: **`password123`**
 ### 📅 Reservas (`/reservas`)
 * `POST /reservas` — Solicitud de turno individual (calcula automáticamente seña del 30%).
 * `POST /reservas/:id/cancelar` — Cancelación de reserva; evalúa plazo > 24hs para reembolso de seña.
-* `POST /reservas/:id/inasistencia` — Registro de inasistencia; aplica suspensión de 14 días al llegar a 3 faltas.
+* `PUT  /reservas/:id/inasistencia` — Registro de inasistencia; aplica suspensión de 14 días al llegar a 3 faltas.
 * `GET  /reservas/mis-reservas` — Historial de reservas del cliente autenticado.
 
 ### 🏆 Torneos y Fixture (`/torneos`)
 * `GET  /torneos` — Lista de torneos con estado y aranceles.
 * `POST /torneos` — Creación de nuevo torneo *(Solo Administrador)*.
 * `POST /torneos/:id/generar-fixture` — Generación algorítmica del fixture Round-Robin completo programando partidos en fines de semana y fechas libres rotativas.
-* `GET  /torneos/:id/tabla-posiciones` — Tabla de posiciones actualizada en tiempo real según marcadores.
+* `GET  /torneos/:id/posiciones` — Tabla de posiciones actualizada en tiempo real según marcadores.
+
+* `PUT  /torneos/:id` y `PUT /torneos/:id/cancelar` — Modificación y cancelación *(Solo Administrador)*.
+* `GET  /torneos/:id/estadisticas` — Goleadores, tarjetas y rendimiento de equipos (**RF-21**).
 
 ### 📋 Partidos y Planilla Arbitral (`/partidos`)
 * `GET  /partidos?torneoId=1` — Cronograma de partidos del torneo con filtros por fecha.
@@ -210,7 +221,10 @@ Todas las cuentas de prueba tienen asignada la contraseña: **`password123`**
 
 ### 👥 Equipos (`/equipos`)
 * `POST /equipos` — Inscripción de equipo a torneo.
-* `POST /equipos/:id/jugadores` — Incorporación de jugador validando la regla de jugador único por torneo (**RF-16**).
+* `POST /equipos/:id/invitar` — Invitación a un jugador por DNI o correo, validando jugador único por torneo (**RF-14 / RF-16**).
+* `POST /equipos/invitaciones/:id/responder` — Aceptación o rechazo de la invitación (**RF-15**).
+* `PUT  /equipos/:id/penalizacion` — Descuento de puntos a un equipo *(Solo Administrador)*.
+* `DELETE /equipos/:id` — Retiro de un equipo antes del fixture *(Solo Administrador)*.
 
 ### 📊 Reportes y Auditoría (`/reportes`)
 * `GET  /reportes/dashboard` — Resumen ejecutivo de ingresos por señas/turnos, tasa de inasistencias y ocupación de canchas *(Solo Administrador)*.

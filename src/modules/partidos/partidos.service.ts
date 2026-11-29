@@ -1,7 +1,52 @@
 import { AppError } from "../../middlewares/error.middleware.js";
 import type { PoolConnection } from "mysql2/promise";
 import { isDbConnected, getPool } from "../../config/database.js";
-import { store, PartidoModel } from "../../config/in-memory-store.js";
+import { store } from "../../config/in-memory-store.js";
+import { enTransaccion } from "../../utils/transaccion.js";
+import { auditar, jugadoresDeEquipos, notificar } from "../../utils/notificar.js";
+import { esRolAdmin } from "../../utils/roles.js";
+import {
+  diaSemana,
+  formatoFecha,
+  inicioTurno,
+  validarFecha,
+  validarHoraTurno,
+  validarId,
+} from "../../utils/fechas.js";
+
+const PENDIENTES = ["PROGRAMADO", "REPROGRAMADO"];
+const esDeporteDeSets = (deporte: string) => deporte === "Tenis" || deporte === "Padel";
+
+/**
+ * El torneo finaliza cuando se disputaron todos sus partidos,
+ * y vuelve a estar en curso si alguno queda nuevamente pendiente.
+ */
+async function actualizarEstadoTorneo(conn: PoolConnection, torneoId: number) {
+  const [rows]: any = await conn.query(
+    `SELECT t.estado, t.nombre, SUM(p.estado <> 'DISPUTADO') AS pendientes, COUNT(p.id) AS total
+     FROM torneo t JOIN partido p ON p.fk_torneo_id = t.id AND p.fk_equipo_visitante_id IS NOT NULL
+     WHERE t.id = ? GROUP BY t.id, t.estado, t.nombre`,
+    [torneoId],
+  );
+  if (!rows.length) return;
+  const { estado, nombre, pendientes } = rows[0];
+  if (estado === "EN_CURSO" && Number(pendientes) === 0) {
+    await conn.query("UPDATE torneo SET estado = 'FINALIZADO' WHERE id = ?", [torneoId]);
+    const [equipos]: any = await conn.query(
+      "SELECT id, nombre FROM equipo WHERE fk_torneo_id = ? ORDER BY puntos DESC, diferencia_goles DESC, goles_favor DESC, nombre ASC",
+      [torneoId],
+    );
+    await notificar(
+      conn,
+      await jugadoresDeEquipos(conn, equipos.map((e: any) => e.id)),
+      "Torneo Finalizado",
+      `Finalizó ${nombre}. Campeón: ${equipos[0]?.nombre ?? "-"}.`,
+      "TorneoFinalizado",
+    );
+  } else if (estado === "FINALIZADO" && Number(pendientes) > 0) {
+    await conn.query("UPDATE torneo SET estado = 'EN_CURSO' WHERE id = ?", [torneoId]);
+  }
+}
 
 export interface TarjetaResultadoDTO {
   jugadorId: number;
@@ -11,11 +56,18 @@ export interface TarjetaResultadoDTO {
   motivo?: string;
 }
 
+export interface GoleadorResultadoDTO {
+  jugadorId: number;
+  equipoId: number;
+  cantidad: number;
+}
+
 export interface CargarResultadoDTO {
   golesLocal: number;
   golesVisitante: number;
   observaciones?: string;
   tarjetas?: TarjetaResultadoDTO[];
+  goleadores?: GoleadorResultadoDTO[];
 }
 
 export interface AsignarArbitroDTO {
@@ -38,7 +90,7 @@ export class PartidosService {
     if (isDbConnected()) {
       const pool = getPool()!;
       let query = `
-        SELECT p.*, t.nombre as torneo_nombre, COALESCE(c.nombre, 'Fecha Libre') as cancha_nombre,
+        SELECT p.*, t.nombre as torneo_nombre, COALESCE(c.nombre, IF(p.fk_equipo_visitante_id IS NULL, 'Fecha Libre', 'Sin cancha asignada')) as cancha_nombre, t.deporte as torneo_deporte,
                el.nombre as equipo_local, ev.nombre as equipo_visitante,
                u.nombre as arbitro_nombre
         FROM partido p
@@ -104,7 +156,7 @@ export class PartidosService {
     if (isDbConnected()) {
       const pool = getPool()!;
       const [rows]: any = await pool.query(
-        `SELECT p.*, t.nombre as torneo_nombre, COALESCE(c.nombre, 'Fecha Libre') as cancha_nombre,
+        `SELECT p.*, t.nombre as torneo_nombre, COALESCE(c.nombre, IF(p.fk_equipo_visitante_id IS NULL, 'Fecha Libre', 'Sin cancha asignada')) as cancha_nombre, t.deporte as torneo_deporte,
                el.nombre as equipo_local, ev.nombre as equipo_visitante,
                u.nombre as arbitro_nombre
         FROM partido p
@@ -187,10 +239,7 @@ export class PartidosService {
       throw new AppError("Las observaciones son inválidas.", 400);
     }
 
-    const pool = getPool()!;
-    const conexion = await pool.getConnection();
-    try {
-      await conexion.beginTransaction();
+    await enTransaccion(async (conexion) => {
 
       // Bloquear el partido hasta terminar el guardado: evita cierres simultáneos.
       const [rows]: any = await conexion.query(
@@ -199,8 +248,14 @@ export class PartidosService {
       );
       if (!rows.length) throw new AppError("Partido no encontrado.", 404);
       const partido = rows[0];
+      const [torneos]: any = await conexion.query(
+        "SELECT deporte, estado, nombre FROM torneo WHERE id = ?",
+        [partido.fk_torneo_id],
+      );
+      const torneo = torneos[0];
+      const porSets = esDeporteDeSets(torneo.deporte);
 
-      if (usuarioRol !== "Arbitro" && usuarioRol !== "Administrador") {
+      if (usuarioRol !== "Arbitro" && !esRolAdmin(usuarioRol)) {
         throw new AppError("No tenés permiso para cargar resultados.", 403);
       }
       if (
@@ -209,7 +264,10 @@ export class PartidosService {
       ) {
         throw new AppError("Este encuentro no está asignado a tu cuenta.", 403);
       }
-      if (usuarioRol === "Arbitro" && partido.estado !== "PROGRAMADO") {
+      if (torneo.estado === "CANCELADO") {
+        throw new AppError("El torneo fue cancelado: no admite resultados.", 409);
+      }
+      if (usuarioRol === "Arbitro" && !PENDIENTES.includes(partido.estado)) {
         throw new AppError(
           "El partido ya está cerrado o no está programado.",
           409,
@@ -221,7 +279,28 @@ export class PartidosService {
           400,
         );
       }
-      if (partido.estado !== "PROGRAMADO" && tarjetas.length > 0) {
+      if (partido.estado === "SUSPENDIDO") {
+        throw new AppError(
+          "El partido está suspendido. Debe reprogramarse antes de cargar el resultado.",
+          409,
+        );
+      }
+      if (inicioTurno(partido.fecha, partido.hora) > Date.now()) {
+        throw new AppError(
+          "El partido todavía no comenzó. No se puede cargar el resultado.",
+          409,
+        );
+      }
+      if (porSets) {
+        const [mayor, menor] = [data.golesLocal, data.golesVisitante].sort((a, b) => b - a);
+        if (mayor !== 2 || menor > 1) {
+          throw new AppError(
+            "En tenis y pádel se juega al mejor de 3 sets y no hay empates: el resultado debe ser 2-0 o 2-1.",
+            400,
+          );
+        }
+      }
+      if (!PENDIENTES.includes(partido.estado) && tarjetas.length > 0) {
         throw new AppError(
           "Las tarjetas de un partido cerrado requieren una corrección administrativa específica.",
           409,
@@ -264,16 +343,86 @@ export class PartidosService {
         }
       }
 
+      const [nombresEquipos]: any = await conexion.query(
+        "SELECT id, nombre FROM equipo WHERE id IN (?)",
+        [equiposValidos],
+      );
+      const nombreEquipo = (id: number): string =>
+        nombresEquipos.find((e: any) => Number(e.id) === id)?.nombre ?? "";
+
+      const goleadores = data.goleadores;
+      if (goleadores !== undefined) {
+        if (!Array.isArray(goleadores) || goleadores.length > 60) {
+          throw new AppError("La lista de goleadores es inválida.", 400);
+        }
+        if (porSets && goleadores.length > 0) {
+          throw new AppError("Los partidos por sets no registran goleadores.", 400);
+        }
+        const totales = new Map<number, number>();
+        const vistos = new Set<number>();
+        for (const g of goleadores) {
+          if (
+            !g ||
+            !Number.isInteger(g.jugadorId) ||
+            !equiposValidos.includes(g.equipoId) ||
+            !Number.isInteger(g.cantidad) ||
+            g.cantidad < 1 ||
+            g.cantidad > 99 ||
+            vistos.has(g.jugadorId)
+          ) {
+            throw new AppError("Uno de los goleadores tiene datos inválidos.", 400);
+          }
+          vistos.add(g.jugadorId);
+          const [jug]: any = await conexion.query(
+            `SELECT 1 FROM equipo_jugador
+             WHERE fk_equipo_id = ? AND fk_usuario_id = ? AND estado_invitacion = 'ACEPTADA' LIMIT 1`,
+            [g.equipoId, g.jugadorId],
+          );
+          if (!jug.length) {
+            throw new AppError("Un goleador no integra el equipo indicado.", 400);
+          }
+          totales.set(g.equipoId, (totales.get(g.equipoId) ?? 0) + g.cantidad);
+        }
+        // Puede haber menos goleadores que goles (por ejemplo, goles en contra), pero nunca más.
+        if (
+          (totales.get(equiposValidos[0]) ?? 0) > data.golesLocal ||
+          (totales.get(equiposValidos[1]) ?? 0) > data.golesVisitante
+        ) {
+          throw new AppError("Los goles asignados a jugadores superan el marcador.", 400);
+        }
+      }
+
       await conexion.query(
         `UPDATE partido SET goles_local = ?, goles_visitante = ?,
             observaciones = ?, estado = 'DISPUTADO' WHERE id = ?`,
         [
           data.golesLocal,
           data.golesVisitante,
-          data.observaciones?.trim() || null,
+          data.observaciones === undefined
+            ? partido.observaciones
+            : data.observaciones.trim() || null,
           partidoId,
         ],
       );
+
+      if (goleadores !== undefined) {
+        await conexion.query("DELETE FROM gol_partido WHERE fk_partido_id = ?", [partidoId]);
+        if (goleadores.length > 0) {
+          await conexion.query(
+            "INSERT INTO gol_partido (fk_partido_id, fk_equipo_id, fk_usuario_id, cantidad) VALUES ?",
+            [goleadores.map((g) => [partidoId, g.equipoId, g.jugadorId, g.cantidad])],
+          );
+        }
+      } else {
+        // Al corregir un marcador se descartan los goleadores que ya no son compatibles con él.
+        await conexion.query(
+          `DELETE FROM gol_partido WHERE fk_partido_id = ? AND fk_equipo_id IN (
+             SELECT fk_equipo_id FROM (
+               SELECT fk_equipo_id, SUM(cantidad) AS total FROM gol_partido WHERE fk_partido_id = ? GROUP BY fk_equipo_id
+             ) g WHERE g.total > IF(g.fk_equipo_id = ?, ?, ?))`,
+          [partidoId, partidoId, partido.fk_equipo_local_id, data.golesLocal, data.golesVisitante],
+        );
+      }
 
       // Una fila por tarjeta, asociada al jugador, partido y árbitro que firma el acta.
       // Las suspensiones por inasistencia no se modifican ni se recalculan aquí.
@@ -282,7 +431,7 @@ export class PartidosService {
           tarjeta.tipo === "AMARILLA" ? "Tarjeta Amarilla" : "Tarjeta Roja";
         const descripcion = [
           `Minuto ${tarjeta.minuto}`,
-          `Equipo ID ${tarjeta.equipoId}`,
+          `Equipo ${nombreEquipo(tarjeta.equipoId)}`,
           tarjeta.tipo === "ROJA" && tarjeta.motivo?.trim()
             ? `Motivo: ${tarjeta.motivo.trim()}`
             : "",
@@ -296,6 +445,13 @@ export class PartidosService {
            VALUES (?, ?, ?, ?, NOW(), ?)`,
           [tarjeta.jugadorId, partidoId, tipoSancion, descripcion, usuarioId],
         );
+        await notificar(
+          conexion,
+          [tarjeta.jugadorId],
+          tipoSancion,
+          `Recibiste una ${tipoSancion.toLowerCase()} en el partido de ${torneo.nombre} del ${formatoFecha(partido.fecha)} (minuto ${tarjeta.minuto}).`,
+          "Sancion",
+        );
       }
 
       // Se recalcula en LA MISMA conexión/transacción que el resultado y las tarjetas.
@@ -304,6 +460,18 @@ export class PartidosService {
         Number(partido.fk_torneo_id),
         conexion,
       );
+
+      await actualizarEstadoTorneo(conexion, Number(partido.fk_torneo_id));
+
+      if (PENDIENTES.includes(partido.estado)) {
+        await notificar(
+          conexion,
+          await jugadoresDeEquipos(conexion, equiposValidos),
+          "Resultado Cargado",
+          `${torneo.nombre}: ${nombreEquipo(equiposValidos[0])} ${data.golesLocal} - ${data.golesVisitante} ${nombreEquipo(equiposValidos[1])}.`,
+          "TorneoResultado",
+        );
+      }
 
       await conexion.query(
         `INSERT INTO audit_log
@@ -321,22 +489,26 @@ export class PartidosService {
         ],
       );
 
-      await conexion.commit();
-    } catch (error) {
-      try {
-        await conexion.rollback();
-      } catch (rollbackError) {
-        console.error(
-          "[partidosService] Error al revertir la transacción:",
-          rollbackError,
-        );
-      }
-      throw error;
-    } finally {
-      conexion.release();
-    }
+    });
 
     return this.getById(partidoId);
+  }
+
+  private async exigirArbitroLibre(
+    conn: PoolConnection,
+    arbitroId: number,
+    partidoId: number,
+    fecha: string,
+    hora: string,
+  ) {
+    const [choque]: any = await conn.query(
+      `SELECT id FROM partido WHERE fk_arbitro_id = ? AND fecha = ? AND hora = ? AND id <> ?
+         AND estado IN ('PROGRAMADO', 'REPROGRAMADO') LIMIT 1`,
+      [arbitroId, fecha, hora, partidoId],
+    );
+    if (choque.length > 0) {
+      throw new AppError("El árbitro ya tiene otro partido asignado en ese día y horario", 409);
+    }
   }
 
   /**
@@ -344,34 +516,47 @@ export class PartidosService {
    */
   async asignarArbitro(partidoId: number, arbitroId: number, adminId: number) {
     if (isDbConnected()) {
-      const pool = getPool()!;
-      const [uRows]: any = await pool.query(
-        "SELECT id, rol, nombre FROM usuario WHERE id = ?",
-        [arbitroId],
-      );
-      if (!uRows || uRows.length === 0 || uRows[0].rol !== "Arbitro") {
-        throw new AppError(
-          "El usuario seleccionado no tiene el rol de Árbitro",
-          400,
+      await enTransaccion(async (conn) => {
+        const [uRows]: any = await conn.query(
+          "SELECT id, rol, nombre, estado_cuenta FROM usuario WHERE id = ? FOR UPDATE",
+          [validarId(arbitroId, "árbitro")],
         );
-      }
+        if (!uRows.length || uRows[0].rol !== "Arbitro" || uRows[0].estado_cuenta === "Inactiva") {
+          throw new AppError(
+            "El usuario seleccionado no es un árbitro activo",
+            400,
+          );
+        }
+        const [pRows]: any = await conn.query(
+          `SELECT p.*, t.nombre AS torneo_nombre, t.estado AS torneo_estado
+           FROM partido p JOIN torneo t ON t.id = p.fk_torneo_id WHERE p.id = ? FOR UPDATE`,
+          [partidoId],
+        );
+        if (!pRows.length) throw new AppError("Partido no encontrado", 404);
+        const partido = pRows[0];
+        if (partido.fk_equipo_visitante_id === null) {
+          throw new AppError("Una fecha libre no lleva árbitro", 400);
+        }
+        if (partido.estado === "DISPUTADO" || partido.torneo_estado === "CANCELADO") {
+          throw new AppError("No se puede asignar árbitro a un partido cerrado", 409);
+        }
+        await this.exigirArbitroLibre(conn, arbitroId, partidoId, partido.fecha, partido.hora);
 
-      await pool.query("UPDATE partido SET fk_arbitro_id = ? WHERE id = ?", [
-        arbitroId,
-        partidoId,
-      ]);
+        await conn.query("UPDATE partido SET fk_arbitro_id = ? WHERE id = ?", [
+          arbitroId,
+          partidoId,
+        ]);
 
-      // Notificar al árbitro (RF-23)
-      await pool.query(
-        `INSERT INTO notificacion (fk_usuario_id, titulo, mensaje, tipo)
-         VALUES (?, 'Designación Arbitral', 'Has sido asignado para dirigir un encuentro deportivo.', 'DesignacionArbitral')`,
-        [arbitroId],
-      );
-
-      await pool.query(
-        'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "ASIGNAR_ARBITRO", "partido", ?, ?)',
-        [adminId, partidoId, JSON.stringify({ arbitroId })],
-      );
+        // Notificar al árbitro (RF-23)
+        await notificar(
+          conn,
+          [arbitroId],
+          "Designación Arbitral",
+          `Fuiste designado para dirigir un partido de ${partido.torneo_nombre} el ${formatoFecha(partido.fecha)} a las ${partido.hora.slice(0, 5)} hs.`,
+          "DesignacionArbitral",
+        );
+        await auditar(conn, adminId, "ASIGNAR_ARBITRO", "partido", partidoId, { arbitroId });
+      });
 
       return this.getById(partidoId);
     } else {
@@ -407,16 +592,62 @@ export class PartidosService {
     nuevoEstado: "PROGRAMADO" | "DISPUTADO" | "SUSPENDIDO" | "REPROGRAMADO",
     adminId: number,
   ) {
-    if (isDbConnected()) {
-      const pool = getPool()!;
-      await pool.query("UPDATE partido SET estado = ? WHERE id = ?", [
-        nuevoEstado,
-        partidoId,
-      ]);
-      await pool.query(
-        'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "CAMBIAR_ESTADO_PARTIDO", "partido", ?, ?)',
-        [adminId, partidoId, JSON.stringify({ nuevoEstado })],
+    // DISPUTADO se alcanza cargando el resultado y REPROGRAMADO al asignar una nueva fecha.
+    if (nuevoEstado !== "SUSPENDIDO" && nuevoEstado !== "PROGRAMADO") {
+      throw new AppError(
+        "El estado indicado no es válido: usá la carga de resultado o la reprogramación",
+        400,
       );
+    }
+    if (isDbConnected()) {
+      await enTransaccion(async (conn) => {
+        const previo: any = await this.getById(partidoId);
+        // Mismo orden de bloqueo que las reservas: primero la cancha.
+        if (previo.fk_cancha_id) {
+          await conn.query("SELECT id FROM cancha WHERE id = ? FOR UPDATE", [previo.fk_cancha_id]);
+        }
+        const [rows]: any = await conn.query("SELECT * FROM partido WHERE id = ? FOR UPDATE", [partidoId]);
+        const partido = rows[0];
+        if (!partido) throw new AppError("Partido no encontrado", 404);
+        if (partido.fk_equipo_visitante_id === null) {
+          throw new AppError("Una fecha libre no cambia de estado", 400);
+        }
+        if (nuevoEstado === "SUSPENDIDO") {
+          if (!PENDIENTES.includes(partido.estado)) {
+            throw new AppError("Solo se puede suspender un partido pendiente", 409);
+          }
+        } else {
+          if (partido.estado !== "SUSPENDIDO") {
+            throw new AppError("Solo se puede reactivar un partido suspendido", 409);
+          }
+          if (!partido.fk_cancha_id || inicioTurno(partido.fecha, partido.hora) <= Date.now()) {
+            throw new AppError("El horario original ya pasó o no tiene cancha: reprogramá el partido", 409);
+          }
+          const [reservas]: any = await conn.query(
+            "SELECT id FROM reserva WHERE fk_cancha_id = ? AND fecha = ? AND hora = ? AND estado = 'CONFIRMADA' LIMIT 1",
+            [partido.fk_cancha_id, partido.fecha, partido.hora],
+          );
+          if (reservas.length > 0) {
+            throw new AppError("El turno original ya fue reservado por un cliente: reprogramá el partido", 409);
+          }
+          if (partido.fk_arbitro_id) {
+            await this.exigirArbitroLibre(conn, partido.fk_arbitro_id, partidoId, partido.fecha, partido.hora);
+          }
+        }
+        await conn.query("UPDATE partido SET estado = ? WHERE id = ?", [nuevoEstado, partidoId]);
+        const jugadores = await jugadoresDeEquipos(conn, [
+          partido.fk_equipo_local_id,
+          partido.fk_equipo_visitante_id,
+        ]);
+        await notificar(
+          conn,
+          [...jugadores, partido.fk_arbitro_id],
+          nuevoEstado === "SUSPENDIDO" ? "Partido Suspendido" : "Partido Reactivado",
+          `${previo.torneo_nombre}: ${previo.equipo_local} vs ${previo.equipo_visitante}, ${formatoFecha(partido.fecha)} a las ${partido.hora.slice(0, 5)} hs.`,
+          "TorneoPartido",
+        );
+        await auditar(conn, adminId, "CAMBIAR_ESTADO_PARTIDO", "partido", partidoId, { nuevoEstado });
+      });
       return this.getById(partidoId);
     } else {
       const p = store.partidos.find((part) => part.id === partidoId);
@@ -432,41 +663,14 @@ export class PartidosService {
     data: ReprogramarPartidoDTO,
   ) {
     const { canchaId, fecha, hora } = data;
-    if (!fecha || !hora) {
-      throw new AppError(
-        "Fecha y hora son obligatorias para programar o reprogramar el partido",
-        400,
-      );
+    const fechaClean = validarFecha(fecha);
+    const horaNorm = validarHoraTurno(hora);
+    const horaPrefix = horaNorm.slice(0, 5);
+    if (inicioTurno(fechaClean, horaNorm) <= Date.now()) {
+      throw new AppError("No se puede programar un partido en un horario que ya pasó", 400);
     }
-    const fechaClean = fecha.includes("T") ? fecha.split("T")[0] : fecha.trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaClean)) {
-      throw new AppError("Formato de fecha inválido (use YYYY-MM-DD)", 400);
-    }
-    const horaTrim = hora.replace(/\s*hs\.?$/i, "").trim();
-    const horaPrefix = horaTrim.slice(0, 5);
-    if (!/^\d{2}:\d{2}$/.test(horaPrefix)) {
-      throw new AppError("Formato de hora inválido (use HH:mm)", 400);
-    }
-    const horaNum = parseInt(horaPrefix.slice(0, 2), 10);
-    if (horaNum < 8 || horaNum > 23 || horaPrefix.slice(3, 5) !== "00") {
-      throw new AppError(
-        "Los partidos solo pueden programarse en turnos en punto entre las 08:00 y las 23:00",
-        400,
-      );
-    }
-    const horaNorm = `${horaPrefix}:00`;
     // Validación de día: Torneos de fin de semana deben disputarse Sábado o Domingo
-    const [year, month, day] = fechaClean.split("-").map(Number);
-    const dateObj = new Date(year, month - 1, day);
-    if (
-      Number.isNaN(dateObj.getTime()) ||
-      dateObj.getFullYear() !== year ||
-      dateObj.getMonth() !== month - 1 ||
-      dateObj.getDate() !== day
-    ) {
-      throw new AppError("La fecha indicada no es válida", 400);
-    }
-    const dayOfWeek = dateObj.getDay(); // 0: Domingo, 6: Sábado
+    const dayOfWeek = diaSemana(fechaClean); // 0: Domingo, 6: Sábado
     if (dayOfWeek !== 0 && dayOfWeek !== 6) {
       throw new AppError(
         "Los partidos de torneos de fin de semana deben programarse un día sábado o domingo",
@@ -494,31 +698,32 @@ export class PartidosService {
         .replace(/[\u0300-\u036f]/g, "")
         .trim();
     if (isDbConnected()) {
-      const pool = getPool()!;
-      const conn = await pool.getConnection();
       try {
-        await conn.beginTransaction();
+        await enTransaccion(async (conn) => {
         // 1. Bloquear la cancha para serializar reservas y reprogramaciones simultáneas
         const [canchaRows]: any = await conn.query(
-          "SELECT id, nombre, deporte, activa FROM cancha WHERE id = ? FOR UPDATE",
+          "SELECT id, nombre, deporte, activa, eliminada FROM cancha WHERE id = ? FOR UPDATE",
           [targetCanchaId],
         );
         if (!canchaRows || canchaRows.length === 0) {
           throw new AppError("La cancha especificada no existe", 404);
         }
         const cancha = canchaRows[0];
-        if (!cancha.activa) {
+        if (!cancha.activa || cancha.eliminada) {
           throw new AppError(
             `La cancha "${cancha.nombre}" está en mantenimiento y no admite partidos`,
             400,
           );
         }
         const [torneoRows]: any = await conn.query(
-          "SELECT id, deporte, DATE_FORMAT(fecha_inicio, '%Y-%m-%d') AS fecha_inicio FROM torneo WHERE id = ?",
+          "SELECT id, deporte, nombre, estado, DATE_FORMAT(fecha_inicio, '%Y-%m-%d') AS fecha_inicio FROM torneo WHERE id = ?",
           [partido.fk_torneo_id],
         );
         if (torneoRows && torneoRows.length > 0) {
           const torneoDeporte = torneoRows[0].deporte;
+          if (torneoRows[0].estado === "CANCELADO") {
+            throw new AppError("El torneo fue cancelado", 409);
+          }
 
           const inicioTorneo = torneoRows[0].fecha_inicio as string | null;
 
@@ -560,9 +765,40 @@ export class PartidosService {
             409,
           );
         }
+        if (partido.fk_arbitro_id) {
+          await this.exigirArbitroLibre(conn, partido.fk_arbitro_id, partidoId, fechaClean, horaNorm);
+        }
+        // Un equipo no puede tener dos partidos al mismo tiempo.
+        const equipos = [partido.fk_equipo_local_id, partido.fk_equipo_visitante_id];
+        const [equipoOcupado]: any = await conn.query(
+          `SELECT id FROM partido WHERE fecha = ? AND hora = ? AND id <> ? AND estado IN ('PROGRAMADO', 'REPROGRAMADO')
+             AND (fk_equipo_local_id IN (?) OR fk_equipo_visitante_id IN (?)) AND fk_equipo_visitante_id IS NOT NULL LIMIT 1`,
+          [fechaClean, horaNorm, partidoId, equipos, equipos],
+        );
+        if (equipoOcupado.length > 0) {
+          throw new AppError("Uno de los equipos ya juega otro partido en ese día y horario", 409);
+        }
+        const [actual]: any = await conn.query(
+          "SELECT estado FROM partido WHERE id = ? FOR UPDATE",
+          [partidoId],
+        );
+        if (actual[0]?.estado === "DISPUTADO") {
+          throw new AppError("No se puede reprogramar un partido que ya fue disputado", 409);
+        }
         await conn.query(
-          'UPDATE partido SET fk_cancha_id = ?, fecha = ?, hora = ?, estado = "PROGRAMADO" WHERE id = ?',
+          "UPDATE partido SET fk_cancha_id = ?, fecha = ?, hora = ?, estado = 'REPROGRAMADO' WHERE id = ?",
           [targetCanchaId, fechaClean, horaNorm, partidoId],
+        );
+        await conn.query(
+          "UPDATE torneo SET fecha_fin = GREATEST(COALESCE(fecha_fin, ?), ?) WHERE id = ?",
+          [fechaClean, fechaClean, partido.fk_torneo_id],
+        );
+        await notificar(
+          conn,
+          [...(await jugadoresDeEquipos(conn, equipos)), partido.fk_arbitro_id],
+          "Partido Reprogramado",
+          `${partido.torneo_nombre}: ${partido.equipo_local} vs ${partido.equipo_visitante} se jugará el ${formatoFecha(fechaClean)} a las ${horaPrefix} hs en ${cancha.nombre}.`,
+          "TorneoPartido",
         );
         await conn.query(
           'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "REPROGRAMAR_PARTIDO", "partido", ?, ?)',
@@ -576,10 +812,9 @@ export class PartidosService {
             }),
           ],
         );
-        await conn.commit();
+        });
         return this.getById(partidoId);
       } catch (err: any) {
-        await conn.rollback();
         if (err?.code === "ER_DUP_ENTRY") {
           throw new AppError(
             "Ese turno de cancha, fecha y hora ya está ocupado por otro partido",
@@ -587,8 +822,6 @@ export class PartidosService {
           );
         }
         throw err;
-      } finally {
-        conn.release();
       }
     } else {
       const p = store.partidos.find((part) => part.id === partidoId);
@@ -648,7 +881,7 @@ export class PartidosService {
       p.fecha = fechaClean;
       p.hora = horaNorm;
       p.fk_cancha_id = targetCanchaId;
-      p.estado = "PROGRAMADO";
+      p.estado = "REPROGRAMADO";
       return this.getById(partidoId);
     }
   }
@@ -804,7 +1037,8 @@ export class PartidosService {
 
       await db.query(
         `UPDATE equipo
-         SET diferencia_goles = goles_favor - goles_contra
+         SET diferencia_goles = goles_favor - goles_contra,
+             puntos = puntos - puntos_penalizacion
          WHERE fk_torneo_id = ?`,
         [torneoId],
       );

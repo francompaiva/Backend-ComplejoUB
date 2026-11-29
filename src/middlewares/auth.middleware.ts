@@ -62,12 +62,8 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
       throw new AppError('Usuario no encontrado', 401);
     }
 
-    // Comprobar si la cuenta está suspendida por inasistencias
-    if (user.estado_cuenta === 'Suspendida' && user.suspension_hasta) {
-      const hasta = new Date(user.suspension_hasta);
-      if (hasta > new Date()) {
-        // En ciertas rutas de consulta permitimos el acceso, pero registramos el estado en req.user
-      }
+    if (user.estado_cuenta === 'Inactiva') {
+      throw new AppError('La cuenta se encuentra inactiva', 401);
     }
 
     req.user = user;
@@ -79,4 +75,13 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
       next(error);
     }
   }
+}
+
+/** Identifica al usuario si envía un token, sin exigirlo. Para rutas públicas con datos según el rol. */
+export async function optionalAuth(req: Request, res: Response, next: NextFunction) {
+  if (!req.headers.authorization) return next();
+  await authMiddleware(req, res, (error?: any) => {
+    if (error && error.statusCode !== 401) return next(error);
+    next();
+  });
 }

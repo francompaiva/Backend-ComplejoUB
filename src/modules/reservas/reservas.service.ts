@@ -1,13 +1,27 @@
 import { AppError } from "../../middlewares/error.middleware.js";
 import { isDbConnected, getPool } from "../../config/database.js";
-import {
-  store,
-  ReservaModel,
-  SancionModel,
-  NotificacionModel,
-  AuditLogModel,
-} from "../../config/in-memory-store.js";
+import { store, ReservaModel } from "../../config/in-memory-store.js";
 import { canchasService } from "../canchas/canchas.service.js";
+import {
+  DIAS_SUSPENSION_INASISTENCIA,
+  HORAS_ANTICIPACION_CANCELACION_REINTEGRO,
+  MAX_DIAS_ANTICIPACION_RESERVA,
+  MAX_INASISTENCIAS_PERMITIDAS,
+  MINUTOS_PRIORIDAD_LISTA_ESPERA,
+  PORCENTAJE_SENA_RESERVA,
+} from "../../config/constants.js";
+import { enTransaccion } from "../../utils/transaccion.js";
+import { auditar, notificar } from "../../utils/notificar.js";
+import { esRolAdmin } from "../../utils/roles.js";
+import {
+  formatoFecha,
+  hoyArgentina,
+  inicioTurno,
+  sumarDias,
+  validarFecha,
+  validarHoraTurno,
+  validarId,
+} from "../../utils/fechas.js";
 
 export interface CreateReservaDTO {
   canchaId: number;
@@ -39,7 +53,7 @@ export function computeCancelTerms(reserva: any) {
   const aplicaDevolucion =
     reserva.estado === "CANCELADA"
       ? Boolean(reserva.devolucion_sena)
-      : diffHours > 24;
+      : diffHours > HORAS_ANTICIPACION_CANCELACION_REINTEGRO;
 
   return {
     diffHours,
@@ -77,6 +91,36 @@ class ConcurrencyMutex {
 
 export const reservationMutex = new ConcurrencyMutex();
 
+/**
+ * RF-24: avisa al primero de la lista de espera y le otorga prioridad temporal sobre el turno liberado.
+ */
+export async function avisarListaEspera(
+  db: any,
+  turno: { canchaId: number; canchaNombre: string; fecha: string; hora: string },
+) {
+  if (inicioTurno(turno.fecha, turno.hora) <= Date.now()) return;
+  const [rows]: any = await db.query(
+    `SELECT l.id, l.fk_usuario_id FROM lista_espera l
+     JOIN usuario u ON u.id = l.fk_usuario_id
+     WHERE l.fk_cancha_id = ? AND l.fecha = ? AND l.hora = ? AND l.estado = 'PENDIENTE'
+       AND NOT (u.estado_cuenta = 'Suspendida' AND u.suspension_hasta > NOW())
+     ORDER BY l.created_at ASC, l.id ASC LIMIT 1`,
+    [turno.canchaId, turno.fecha, turno.hora],
+  );
+  if (!rows.length) return;
+  await db.query(
+    "UPDATE lista_espera SET estado = 'NOTIFICADO', notificado_at = NOW() WHERE id = ?",
+    [rows[0].id],
+  );
+  await notificar(
+    db,
+    [rows[0].fk_usuario_id],
+    "¡Turno Liberado en Lista de Espera!",
+    `Se liberó el turno en ${turno.canchaNombre} del ${formatoFecha(turno.fecha)} a las ${turno.hora.slice(0, 5)} hs. Tenés ${MINUTOS_PRIORIDAD_LISTA_ESPERA} minutos de prioridad para reservarlo desde Mis Reservas.`,
+    "ListaEsperaDisponible",
+  );
+}
+
 export class ReservasService {
   /**
    * RF-03: Reserva de turnos de una hora con seña del 30%
@@ -85,21 +129,21 @@ export class ReservasService {
    * BUG-004: Control de concurrencia y transaccionalidad con bloqueo pesimista
    */
   async createReserva(userId: number, data: CreateReservaDTO) {
-    const { canchaId, fecha } = data;
-    let hora = data.hora;
-    if (hora.length === 5) hora = `${hora}:00`;
+    const canchaId = validarId(data.canchaId, "cancha");
+    const cleanDateStr = validarFecha(data.fecha);
+    const cleanTimeStr = validarHoraTurno(data.hora);
 
     // Validar que la fecha y hora seleccionada no pertenezca al pasado
     // Se utiliza la zona horaria oficial del Complejo Deportivo UB (Argentina: UTC-3)
-    const cleanDateStr = fecha.includes("T") ? fecha.split("T")[0] : fecha;
-    const cleanTimeStr = hora.length === 5 ? `${hora}:00` : hora;
-    const turnoDate = new Date(`${cleanDateStr}T${cleanTimeStr}-03:00`);
-
-    // Tolerancia de 5 minutos de gracia por latencia de red y llenado de datos de pago
-    const toleranciaGraciaMs = 5 * 60 * 1000;
-    if (turnoDate.getTime() + toleranciaGraciaMs <= Date.now()) {
+    if (inicioTurno(cleanDateStr, cleanTimeStr) <= Date.now()) {
       throw new AppError(
         "No es posible reservar un turno para una fecha u horario que ya ha transcurrido",
+        400,
+      );
+    }
+    if (cleanDateStr > sumarDias(hoyArgentina(), MAX_DIAS_ANTICIPACION_RESERVA)) {
+      throw new AppError(
+        `Solo se puede reservar con hasta ${MAX_DIAS_ANTICIPACION_RESERVA} días de anticipación`,
         400,
       );
     }
@@ -107,19 +151,20 @@ export class ReservasService {
     // Control de concurrencia a nivel de cancha para serializar solicitudes simultáneas
     return reservationMutex.runExclusive(`cancha-${canchaId}`, async () => {
       if (isDbConnected()) {
-        const pool = getPool()!;
-        const connection = await pool.getConnection();
-
-        try {
-          await connection.beginTransaction();
-
+        return enTransaccion(async (connection) => {
           // 1. Verificar si el usuario está suspendido
           const [uRows]: any = await connection.query(
-            "SELECT estado_cuenta, suspension_hasta, inasistencias FROM usuario WHERE id = ? FOR UPDATE",
+            "SELECT estado_cuenta, suspension_hasta, inasistencias, rol FROM usuario WHERE id = ? FOR UPDATE",
             [userId],
           );
           if (uRows && uRows.length > 0) {
             const u = uRows[0];
+            if (u.rol === "Arbitro") {
+              throw new AppError(
+                "El perfil Árbitro no tiene acceso a la gestión de reservas",
+                403,
+              );
+            }
             if (u.estado_cuenta === "Suspendida" && u.suspension_hasta) {
               if (new Date(u.suspension_hasta) > new Date()) {
                 throw new AppError(
@@ -137,14 +182,14 @@ export class ReservasService {
 
           // 2. Bloqueo pesimista sobre la cancha en transacción exclusiva (FOR UPDATE)
           const [canchaRows]: any = await connection.query(
-            "SELECT id, nombre, precio_hora, activa FROM cancha WHERE id = ? FOR UPDATE",
+            "SELECT id, nombre, precio_hora, activa, eliminada FROM cancha WHERE id = ? FOR UPDATE",
             [canchaId],
           );
           if (!canchaRows || canchaRows.length === 0) {
             throw new AppError("Cancha no encontrada", 404);
           }
           const cancha = canchaRows[0];
-          if (!cancha.activa) {
+          if (!cancha.activa || cancha.eliminada) {
             throw new AppError(
               "La cancha seleccionada se encuentra inactiva",
               400,
@@ -175,8 +220,25 @@ export class ReservasService {
             );
           }
 
+          // 5. Prioridad temporal de la lista de espera (RF-24)
+          const [prioridad]: any = await connection.query(
+            `SELECT id, fk_usuario_id FROM lista_espera
+             WHERE fk_cancha_id = ? AND fecha = ? AND hora = ? AND estado = 'NOTIFICADO'
+               AND notificado_at > DATE_SUB(NOW(), INTERVAL ? MINUTE)`,
+            [canchaId, cleanDateStr, cleanTimeStr, MINUTOS_PRIORIDAD_LISTA_ESPERA],
+          );
+          if (
+            prioridad.length > 0 &&
+            !prioridad.some((l: any) => Number(l.fk_usuario_id) === userId)
+          ) {
+            throw new AppError(
+              "El turno está reservado por unos minutos para un usuario de la lista de espera. Podés anotarte en la lista o intentar más tarde.",
+              409,
+            );
+          }
+
           const montoTotal = Number(cancha.precio_hora);
-          const montoSena = Math.round(montoTotal * 0.3);
+          const montoSena = Math.round(montoTotal * PORCENTAJE_SENA_RESERVA);
           const senaAbonada = true;
 
           const [result]: any = await connection.query(
@@ -194,17 +256,22 @@ export class ReservasService {
           );
           const reservaId = result.insertId;
 
+          await connection.query(
+            `UPDATE lista_espera SET estado = 'ASIGNADO'
+             WHERE fk_usuario_id = ? AND fk_cancha_id = ? AND fecha = ? AND hora = ?
+               AND estado IN ('PENDIENTE', 'NOTIFICADO')`,
+            [userId, canchaId, cleanDateStr, cleanTimeStr],
+          );
+
           // Crear notificación (RF-23)
           await connection.query(
             `INSERT INTO notificacion (fk_usuario_id, titulo, mensaje, tipo)
              VALUES (?, 'Reserva Confirmada', ?, 'ReservaConfirmada')`,
             [
               userId,
-              `Tu turno para ${cancha.nombre} el ${cleanDateStr} a las ${cleanTimeStr.slice(0, 5)} hs ha sido reservado. Seña abonada: $${montoSena.toLocaleString()}.`,
+              `Tu turno para ${cancha.nombre} el ${formatoFecha(cleanDateStr)} a las ${cleanTimeStr.slice(0, 5)} hs ha sido reservado. Seña abonada: $${montoSena.toLocaleString("es-AR")}.`,
             ],
           );
-
-          await connection.commit();
 
           return {
             id: reservaId,
@@ -217,14 +284,9 @@ export class ReservasService {
             senaAbonada,
             estado: "CONFIRMADA",
           };
-        } catch (err) {
-          await connection.rollback();
-          throw err;
-        } finally {
-          connection.release();
-        }
+        });
       } else {
-        // Modo in-memory store
+        // Modo in-memory store (solo pruebas)
         const u = store.usuarios.find((user) => user.id === userId);
         if (u && u.estado_cuenta === "Suspendida" && u.suspension_hasta) {
           if (new Date(u.suspension_hasta) > new Date()) {
@@ -281,7 +343,7 @@ export class ReservasService {
         }
 
         const montoTotal = Number(cancha.precio_hora);
-        const montoSena = Math.round(montoTotal * 0.3);
+        const montoSena = Math.round(montoTotal * PORCENTAJE_SENA_RESERVA);
         const senaAbonada = true;
 
         const newId =
@@ -309,7 +371,7 @@ export class ReservasService {
           id: store.notificaciones.length + 1,
           fk_usuario_id: userId,
           titulo: "Reserva Confirmada",
-          mensaje: `Tu turno para ${cancha.nombre} el ${cleanDateStr} a las ${cleanTimeStr.slice(0, 5)} hs ha sido reservado. Seña abonada: $${montoSena.toLocaleString()}.`,
+          mensaje: `Tu turno para ${cancha.nombre} el ${formatoFecha(cleanDateStr)} a las ${cleanTimeStr.slice(0, 5)} hs ha sido reservado. Seña abonada: $${montoSena.toLocaleString("es-AR")}.`,
           tipo: "ReservaConfirmada",
           leida: false,
           created_at: new Date().toISOString(),
@@ -333,78 +395,91 @@ export class ReservasService {
     userRol: string,
     motivo?: string,
   ) {
+    if (motivo !== undefined && (typeof motivo !== "string" || motivo.length > 500)) {
+      throw new AppError("El motivo de cancelación es inválido", 400);
+    }
+
+    const evaluar = (reserva: any) => {
+      // Solo el dueño de la reserva o la administración pueden cancelarla
+      if (reserva.fk_usuario_id !== userId && !esRolAdmin(userRol)) {
+        throw new AppError(
+          "No tienes autorización para cancelar esta reserva",
+          403,
+        );
+      }
+      if (reserva.estado === "CANCELADA") {
+        throw new AppError("La reserva ya se encuentra cancelada", 400);
+      }
+      if (reserva.estado !== "CONFIRMADA") {
+        throw new AppError(
+          "La reserva ya fue procesada y no puede cancelarse",
+          409,
+        );
+      }
+      if (inicioTurno(reserva.fecha, reserva.hora) <= Date.now()) {
+        throw new AppError(
+          "El turno ya comenzó o finalizó y no puede cancelarse",
+          409,
+        );
+      }
+      return computeCancelTerms(reserva);
+    };
+
     let reserva: any = null;
+    let terminos!: ReturnType<typeof computeCancelTerms>;
 
     if (isDbConnected()) {
-      const pool = getPool()!;
-      const [rows]: any = await pool.query(
-        "SELECT r.*, c.nombre as cancha_nombre FROM reserva r JOIN cancha c ON r.fk_cancha_id = c.id WHERE r.id = ?",
-        [reservaId],
-      );
-      if (!rows || rows.length === 0)
-        throw new AppError("Reserva no encontrada", 404);
-      reserva = rows[0];
+      await enTransaccion(async (conn) => {
+        const [rows]: any = await conn.query(
+          "SELECT r.*, c.nombre as cancha_nombre FROM reserva r JOIN cancha c ON r.fk_cancha_id = c.id WHERE r.id = ? FOR UPDATE",
+          [reservaId],
+        );
+        if (!rows.length) throw new AppError("Reserva no encontrada", 404);
+        reserva = rows[0];
+        terminos = evaluar(reserva);
+        const { diffHours, aplicaDevolucion } = terminos;
+        const porAdmin = reserva.fk_usuario_id !== userId;
+
+        await conn.query(
+          "UPDATE reserva SET estado = 'CANCELADA', devolucion_sena = ?, notas_cancelacion = ? WHERE id = ?",
+          [aplicaDevolucion, motivo || (porAdmin ? "Cancelada por la administración" : "Cancelada por el usuario"), reservaId],
+        );
+
+        const horas = Math.max(0, Math.round(diffHours));
+        const detalle = aplicaDevolucion
+          ? `Se acreditó la devolución del 100% de la seña ($${Number(reserva.monto_sena).toLocaleString("es-AR")}).`
+          : `Al cancelarse con ${horas} hs de anticipación no aplica reintegro de seña.`;
+        await notificar(
+          conn,
+          [reserva.fk_usuario_id],
+          "Reserva Cancelada",
+          `${porAdmin ? "La administración canceló" : "Cancelaste"} tu turno en ${reserva.cancha_nombre} del ${formatoFecha(reserva.fecha)} a las ${reserva.hora.slice(0, 5)} hs. ${detalle}`,
+          "ReservaCancelada",
+        );
+
+        if (porAdmin) {
+          await auditar(conn, userId, "CANCELAR_RESERVA", "reserva", reservaId, {
+            usuarioId: reserva.fk_usuario_id,
+            motivo: motivo || null,
+            aplicaDevolucion,
+          });
+        }
+
+        // RF-24: avisar al primero de la lista de espera
+        await avisarListaEspera(conn, {
+          canchaId: reserva.fk_cancha_id,
+          canchaNombre: reserva.cancha_nombre,
+          fecha: reserva.fecha,
+          hora: reserva.hora,
+        });
+      });
     } else {
       reserva = store.reservas.find((r) => r.id === reservaId);
       if (!reserva) throw new AppError("Reserva no encontrada", 404);
       const c = store.canchas.find((ca) => ca.id === reserva.fk_cancha_id);
       reserva.cancha_nombre = c?.nombre || "Cancha";
-    }
-
-    // Validar autorización: Solo el dueño de la reserva o un Administrador pueden cancelarla
-    if (reserva.fk_usuario_id !== userId && userRol !== "Administrador") {
-      throw new AppError(
-        "No tienes autorización para cancelar esta reserva",
-        403,
-      );
-    }
-
-    if (reserva.estado === "CANCELADA") {
-      throw new AppError("La reserva ya se encuentra cancelada", 400);
-    }
-
-    const { diffHours, horasAnticipacion, aplicaDevolucion } =
-      computeCancelTerms(reserva);
-
-    if (isDbConnected()) {
-      const pool = getPool()!;
-      await pool.query(
-        'UPDATE reserva SET estado = "CANCELADA", devolucion_sena = ?, notas_cancelacion = ? WHERE id = ?',
-        [aplicaDevolucion, motivo || "Cancelada por el usuario", reservaId],
-      );
-
-      // Notificar al usuario titular
-      const mensajeReintegro = aplicaDevolucion
-        ? `Cancelaste con ${Math.round(diffHours)}hs de anticipación (>24hs). Se acreditó la devolución del 100% de la seña ($${Number(reserva.monto_sena).toLocaleString()}).`
-        : `Cancelaste con menos de 24hs de anticipación (${Math.max(0, Math.round(diffHours))}hs). De acuerdo a la política, no aplica reintegro de seña.`;
-
-      await pool.query(
-        `INSERT INTO notificacion (fk_usuario_id, titulo, mensaje, tipo)
-         VALUES (?, 'Reserva Cancelada', ?, 'ReservaCancelada')`,
-        [reserva.fk_usuario_id, mensajeReintegro],
-      );
-
-      // RF-24: Verificar si hay usuarios en lista de espera para notificar al primero
-      const [esperaRows]: any = await pool.query(
-        'SELECT * FROM lista_espera WHERE fk_cancha_id = ? AND fecha = ? AND hora = ? AND estado = "PENDIENTE" ORDER BY created_at ASC LIMIT 1',
-        [reserva.fk_cancha_id, reserva.fecha, reserva.hora],
-      );
-      if (esperaRows && esperaRows.length > 0) {
-        const primero = esperaRows[0];
-        await pool.query(
-          'UPDATE lista_espera SET estado = "NOTIFICADO" WHERE id = ?',
-          [primero.id],
-        );
-        await pool.query(
-          `INSERT INTO notificacion (fk_usuario_id, titulo, mensaje, tipo)
-           VALUES (?, '¡Turno Liberado en Lista de Espera!', ?, 'ListaEsperaDisponible')`,
-          [
-            primero.fk_usuario_id,
-            `Se liberó el turno para ${reserva.cancha_nombre} el ${reserva.fecha} a las ${reserva.hora.slice(0, 5)} hs. Tienes prioridad para reservar.`,
-          ],
-        );
-      }
-    } else {
+      terminos = evaluar(reserva);
+      const { aplicaDevolucion } = terminos;
       reserva.estado = "CANCELADA";
       reserva.devolucion_sena = aplicaDevolucion;
       reserva.notas_cancelacion = motivo;
@@ -445,12 +520,13 @@ export class ReservasService {
       }
     }
 
+    const { diffHours, aplicaDevolucion } = terminos;
     return {
       reservaId,
       estado: "CANCELADA",
       aplicaDevolucion,
       horasAnticipacion: Math.round(diffHours),
-      montoSenaDevuelto: aplicaDevolucion ? reserva.monto_sena : 0,
+      montoSenaDevuelto: aplicaDevolucion ? Number(reserva.monto_sena) : 0,
       mensaje: aplicaDevolucion
         ? "Reserva cancelada con éxito. Aplica devolución del 100% de la seña por anticipación > 24hs."
         : "Reserva cancelada con éxito. No aplica devolución de seña (menos de 24hs de anticipación).",
@@ -462,16 +538,44 @@ export class ReservasService {
    * Si un cliente acumula 3 inasistencias consecutivas -> suspensión de 2 semanas
    */
   async registrarInasistencia(reservaId: number, adminId: number) {
+    const validar = (reserva: any) => {
+      if (reserva.estado !== "CONFIRMADA") {
+        throw new AppError("Esta reserva ya fue procesada o cancelada.", 409);
+      }
+      // Solo después de finalizar el turno de una hora, en horario argentino.
+      if (Date.now() < inicioTurno(reserva.fecha, reserva.hora) + 60 * 60 * 1000) {
+        throw new AppError(
+          "La reserva todavía no finalizó. No se puede registrar inasistencia.",
+          409,
+        );
+      }
+    };
+
     if (!isDbConnected()) {
-      throw new AppError(
-        "La base de datos no está disponible. No se registró la inasistencia.",
-        503,
-      );
+      const reserva = store.reservas.find((r) => r.id === reservaId);
+      if (!reserva) throw new AppError("Reserva no encontrada.", 404);
+      validar(reserva);
+      const user = store.usuarios.find((u) => u.id === reserva.fk_usuario_id);
+      if (!user) throw new AppError("Usuario no encontrado.", 404);
+      reserva.estado = "INASISTENCIA";
+      reserva.asistencia_confirmada = false;
+      user.inasistencias += 1;
+      const cuentaSuspendida = user.inasistencias >= MAX_INASISTENCIAS_PERMITIDAS;
+      if (cuentaSuspendida) {
+        user.estado_cuenta = "Suspendida";
+        user.suspension_hasta = new Date(
+          Date.now() + DIAS_SUSPENSION_INASISTENCIA * 24 * 60 * 60 * 1000,
+        ).toISOString();
+      }
+      return {
+        reservaId,
+        estado: "INASISTENCIA",
+        inasistenciasAcumuladas: user.inasistencias,
+        cuentaSuspendida,
+      };
     }
 
-    const connection = await getPool()!.getConnection();
-    try {
-      await connection.beginTransaction();
+    return enTransaccion(async (connection) => {
       // Bloquear la reserva evita registrar dos veces la misma ausencia.
       const [rows]: any = await connection.query(
         "SELECT * FROM reserva WHERE id = ? FOR UPDATE",
@@ -479,31 +583,22 @@ export class ReservasService {
       );
       if (!rows.length) throw new AppError("Reserva no encontrada.", 404);
       const reserva = rows[0];
-      if (reserva.estado !== "CONFIRMADA") {
-        throw new AppError("Esta reserva ya fue procesada o cancelada.", 409);
-      }
-
-      // Solo después de finalizar el turno de una hora, en horario argentino.
-      const fecha =
-        reserva.fecha instanceof Date
-          ? reserva.fecha.toISOString().slice(0, 10)
-          : String(reserva.fecha).slice(0, 10);
-      const hora = String(reserva.hora).slice(0, 8);
-      const inicio = Date.parse(`${fecha}T${hora}-03:00`);
-      if (!Number.isFinite(inicio) || Date.now() < inicio + 60 * 60 * 1000) {
-        throw new AppError(
-          "La reserva todavía no finalizó. No se puede registrar inasistencia.",
-          409,
-        );
-      }
+      validar(reserva);
 
       const [usuarios]: any = await connection.query(
-        "SELECT inasistencias FROM usuario WHERE id = ? FOR UPDATE",
+        "SELECT inasistencias, estado_cuenta, suspension_hasta FROM usuario WHERE id = ? FOR UPDATE",
         [reserva.fk_usuario_id],
       );
       if (!usuarios.length) throw new AppError("Usuario no encontrado.", 404);
-      const total = Number(usuarios[0].inasistencias) + 1;
-      const suspendido = total === 3;
+      const u = usuarios[0];
+      // Una suspensión ya cumplida reinicia el conteo.
+      const suspensionCumplida =
+        u.estado_cuenta === "Suspendida" &&
+        u.suspension_hasta &&
+        new Date(u.suspension_hasta) <= new Date();
+      const total = (suspensionCumplida ? 0 : Number(u.inasistencias)) + 1;
+      const yaSuspendido = u.estado_cuenta === "Suspendida" && !suspensionCumplida;
+      const suspendido = total >= MAX_INASISTENCIAS_PERMITIDAS && !yaSuspendido;
 
       await connection.query(
         `UPDATE reserva SET estado = 'INASISTENCIA',
@@ -511,15 +606,15 @@ export class ReservasService {
         [reservaId],
       );
       await connection.query(
-        "UPDATE usuario SET inasistencias = ? WHERE id = ?",
+        `UPDATE usuario SET inasistencias = ?${suspensionCumplida ? ", estado_cuenta = 'Activa', suspension_hasta = NULL" : ""} WHERE id = ?`,
         [total, reserva.fk_usuario_id],
       );
 
       if (suspendido) {
         await connection.query(
           `UPDATE usuario SET estado_cuenta = 'Suspendida',
-            suspension_hasta = DATE_ADD(NOW(), INTERVAL 14 DAY) WHERE id = ?`,
-          [reserva.fk_usuario_id],
+            suspension_hasta = DATE_ADD(NOW(), INTERVAL ? DAY) WHERE id = ?`,
+          [DIAS_SUSPENSION_INASISTENCIA, reserva.fk_usuario_id],
         );
         await connection.query(
           `INSERT INTO sancion
@@ -529,84 +624,88 @@ export class ReservasService {
              'Suspensión automática por 3 inasistencias consecutivas.', NOW(), ?)`,
           [reserva.fk_usuario_id, adminId],
         );
-        await connection.query(
-          `INSERT INTO notificacion (fk_usuario_id, titulo, mensaje, tipo)
-           VALUES (?, 'Cuenta Suspendida',
-             'Has acumulado 3 inasistencias. No podrás reservar por 14 días.',
-             'Sancion')`,
+        await notificar(
+          connection,
           [reserva.fk_usuario_id],
+          "Cuenta Suspendida",
+          "Acumulaste 3 inasistencias consecutivas. No podrás reservar por 14 días.",
+          "Sancion",
+        );
+      } else {
+        await notificar(
+          connection,
+          [reserva.fk_usuario_id],
+          "Inasistencia Registrada",
+          `Se registró tu inasistencia al turno del ${formatoFecha(reserva.fecha)} a las ${reserva.hora.slice(0, 5)} hs. Acumulás ${total} de ${MAX_INASISTENCIAS_PERMITIDAS} faltas consecutivas.`,
+          "Sancion",
         );
       }
 
-      await connection.query(
-        `INSERT INTO audit_log
-          (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles)
-         VALUES (?, 'REGISTRAR_INASISTENCIA', 'reserva', ?, ?)`,
-        [
-          adminId,
-          reservaId,
-          JSON.stringify({
-            usuarioId: reserva.fk_usuario_id,
-            totalInasistencias: total,
-            suspendido,
-          }),
-        ],
-      );
-      await connection.commit();
+      await auditar(connection, adminId, "REGISTRAR_INASISTENCIA", "reserva", reservaId, {
+        usuarioId: reserva.fk_usuario_id,
+        totalInasistencias: total,
+        suspendido,
+      });
       return {
         reservaId,
         estado: "INASISTENCIA",
         inasistenciasAcumuladas: total,
-        cuentaSuspendida: suspendido,
+        cuentaSuspendida: suspendido || yaSuspendido,
       };
-    } catch (error) {
-      await connection.rollback();
-      throw error;
-    } finally {
-      connection.release();
-    }
+    });
   }
 
   async confirmarAsistencia(reservaId: number, adminId: number) {
+    const validar = (reserva: any) => {
+      if (reserva.estado !== "CONFIRMADA") {
+        throw new AppError("Esta reserva ya fue procesada o cancelada.", 409);
+      }
+      if (Date.now() < inicioTurno(reserva.fecha, reserva.hora)) {
+        throw new AppError(
+          "El turno todavía no comenzó. No se puede confirmar la asistencia.",
+          409,
+        );
+      }
+    };
+
     if (isDbConnected()) {
-      const pool = getPool()!;
-      const [rows]: any = await pool.query(
-        "SELECT * FROM reserva WHERE id = ?",
-        [reservaId],
-      );
-      if (!rows || rows.length === 0)
-        throw new AppError("Reserva no encontrada", 404);
-      const reserva = rows[0];
+      return enTransaccion(async (conn) => {
+        const [rows]: any = await conn.query(
+          "SELECT * FROM reserva WHERE id = ? FOR UPDATE",
+          [reservaId],
+        );
+        if (!rows.length) throw new AppError("Reserva no encontrada", 404);
+        const reserva = rows[0];
+        validar(reserva);
 
-      await pool.query(
-        'UPDATE reserva SET estado = "FINALIZADA", asistencia_confirmada = true WHERE id = ?',
-        [reservaId],
-      );
-      await pool.query("UPDATE usuario SET inasistencias = 0 WHERE id = ?", [
-        reserva.fk_usuario_id,
-      ]);
+        await conn.query(
+          "UPDATE reserva SET estado = 'FINALIZADA', asistencia_confirmada = true WHERE id = ?",
+          [reservaId],
+        );
+        // Una suspensión vigente se cumple completa: no se altera su conteo.
+        await conn.query(
+          "UPDATE usuario SET inasistencias = 0 WHERE id = ? AND estado_cuenta <> 'Suspendida'",
+          [reserva.fk_usuario_id],
+        );
+        const [u]: any = await conn.query(
+          "SELECT inasistencias FROM usuario WHERE id = ?",
+          [reserva.fk_usuario_id],
+        );
+        await auditar(conn, adminId, "CONFIRMAR_ASISTENCIA", "reserva", reservaId, {
+          usuarioId: reserva.fk_usuario_id,
+        });
 
-      await pool.query(
-        'INSERT INTO audit_log (fk_usuario_id, accion, entidad_afectada, entidad_id, detalles) VALUES (?, "CONFIRMAR_ASISTENCIA", "reserva", ?, ?)',
-        [
-          adminId,
+        return {
           reservaId,
-          JSON.stringify({
-            usuarioId: reserva.fk_usuario_id,
-            inasistenciasReset: 0,
-          }),
-        ],
-      );
-
-      return {
-        reservaId,
-        estado: "FINALIZADA",
-        asistenciaConfirmada: true,
-        inasistencias: 0,
-      };
+          estado: "FINALIZADA",
+          asistenciaConfirmada: true,
+          inasistencias: Number(u[0].inasistencias),
+        };
+      });
     } else {
       const reserva = store.reservas.find((r) => r.id === reservaId);
       if (!reserva) throw new AppError("Reserva no encontrada", 404);
+      validar(reserva);
       reserva.estado = "FINALIZADA";
       reserva.asistencia_confirmada = true;
 
@@ -751,7 +850,7 @@ export class ReservasService {
       reserva.cancha_nombre = c?.nombre || "Cancha";
     }
 
-    if (reserva.fk_usuario_id !== userId && userRol !== "Administrador") {
+    if (reserva.fk_usuario_id !== userId && !esRolAdmin(userRol)) {
       throw new AppError(
         "No tienes autorización para consultar esta reserva",
         403,

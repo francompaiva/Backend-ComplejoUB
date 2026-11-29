@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { validarId } from '../../utils/fechas.js';
 import { notificacionesService } from './notificaciones.service.js';
 
 export class NotificacionesController {
@@ -14,7 +15,7 @@ export class NotificacionesController {
 
   async marcarLeida(req: Request, res: Response, next: NextFunction) {
     try {
-      const id = parseInt(req.params.id, 10);
+      const id = validarId(req.params.id);
       const usuarioId = req.user!.id;
       const result = await notificacionesService.marcarLeida(id, usuarioId);
       res.status(200).json({ success: true, data: result });

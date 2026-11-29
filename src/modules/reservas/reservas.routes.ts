@@ -12,7 +12,7 @@ router.use(authMiddleware);
 router.get('/mis-reservas', (req, res, next) => reservasController.getMisReservas(req, res, next));
 
 // Crear reserva (RF-03)
-router.post('/', (req, res, next) => reservasController.create(req, res, next));
+router.post('/', requireRole('Cliente', 'Administrador'), (req, res, next) => reservasController.create(req, res, next));
 
 // Consultar condiciones y términos de cancelación centralizados en backend
 router.get('/:id/cancelacion-info', (req, res, next) => reservasController.getCancelacionInfo(req, res, next));

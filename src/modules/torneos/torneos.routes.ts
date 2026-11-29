@@ -11,9 +11,14 @@ router.get('/:id', (req, res, next) => torneosController.getById(req, res, next)
 router.get('/:id/posiciones', (req, res, next) => torneosController.getTablaPosiciones(req, res, next));
 router.get('/:id/fixture', (req, res, next) => torneosController.getFixture(req, res, next));
 
+router.get('/:id/estadisticas', (req, res, next) => torneosController.getEstadisticas(req, res, next));
+
 // Acciones exclusivas de Administrador (RF-07, RF-09)
 router.post('/', authMiddleware, requireRole('Administrador'), (req, res, next) =>
   torneosController.create(req, res, next)
+);
+router.put('/:id', authMiddleware, requireRole('Administrador'), (req, res, next) =>
+  torneosController.update(req, res, next)
 );
 router.post('/:id/generar-fixture', authMiddleware, requireRole('Administrador'), (req, res, next) =>
   torneosController.generarFixture(req, res, next)

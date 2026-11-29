@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { validarId } from '../../utils/fechas.js';
 import { adminService } from './admin.service.js';
 
 export class AdminController {
@@ -36,7 +37,7 @@ export class AdminController {
 
   async revocarAdministrador(req: Request, res: Response, next: NextFunction) {
     try {
-      const targetId = parseInt(req.params.id, 10);
+      const targetId = validarId(req.params.id);
       const revokedById = req.user!.id;
       const result = await adminService.revocarAdministrador(targetId, revokedById);
       res.status(200).json({ success: true, data: result });

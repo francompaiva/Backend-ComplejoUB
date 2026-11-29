@@ -90,7 +90,8 @@ BEGIN
 
   -- Calcular balance neto de diferencia de goles
   UPDATE equipo
-  SET diferencia_goles = goles_favor - goles_contra
+  SET diferencia_goles = goles_favor - goles_contra,
+      puntos = puntos - puntos_penalizacion
   WHERE fk_torneo_id = p_torneo_id;
 END$$
 

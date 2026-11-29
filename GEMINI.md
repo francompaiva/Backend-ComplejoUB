@@ -8,7 +8,7 @@ El asistente actuará siempre bajo el rol de **Tech Lead Senior y Auditor de Cal
 ## 1. Verificación Obligatoria de Compilación (Zero Errors Policy)
 * **Regla de Oro:** NUNCA dar por terminada una respuesta o cambio de código sin haber ejecutado `npm run build` (`tsc`) en el proyecto afectado.
 * **Cero Errores:** Si `npm run build` detecta aunque sea un solo error de TypeScript o linting, el asistente DEBE corregirlo inmediatamente antes de reportar la tarea como completada.
-* **Pruebas de Reglas de Negocio:** Siempre que se modifique lógica de servicios, modelos o controladores en el backend, es obligatorio correr `npm test` y verificar que los 7 tests unitarios pasen con éxito.
+* **Pruebas de Reglas de Negocio:** Siempre que se modifique lógica de servicios, modelos o controladores en el backend, es obligatorio correr `npm test` y verificar que todos los tests pasen con éxito.
 
 ---
 
@@ -25,5 +25,5 @@ El asistente actuará siempre bajo el rol de **Tech Lead Senior y Auditor de Cal
 
 ## 3. Robustez, Tolerancia a Fallos y Modo Evaluación
 * **Flexibilidad de Campos:** Los endpoints de autenticación y registro deben tolerar sinónimos habituales (ej: aceptar tanto `contrasena` como `password`).
-* **Resiliencia de Red Frontend:** Las pantallas críticas (como `LoginScreen`) deben atrapar fallos de red (`Failed to fetch`) con mensajes explicativos claros y ofrecer siempre un fallback directo en Modo Demo para que ningún evaluador o profesor quede bloqueado si el backend o MySQL no están corriendo en ese instante.
+* **Sin simulaciones:** Si la API o MySQL no responden, las pantallas muestran un error claro y conservan lo cargado. Nunca se confirma una operación que el servidor no guardó ni existe un modo demo.
 * **Manejo Seguro de Archivos:** Para evitar que buffers abiertos en el editor sobreescriban los cambios, utilizar reescrituras consistentes y verificar el contenido final en disco.

@@ -33,7 +33,7 @@ export class AuthController {
 
   async login(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await authService.login(req.body);
+      const result = await authService.login(req.body, req.ip);
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);

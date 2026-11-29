@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { equiposController } from './equipos.controller.js';
-import { authMiddleware } from '../../middlewares/auth.middleware.js';
+import { authMiddleware, optionalAuth } from '../../middlewares/auth.middleware.js';
+import { requireRole } from '../../middlewares/role.middleware.js';
 
 const router = Router();
 
@@ -13,9 +14,10 @@ router.get('/mis-equipos', authMiddleware, (req, res, next) => equiposController
 router.get('/historial', authMiddleware, (req, res, next) => equiposController.getMisEquipos(req, res, next));
 
 // Consultas de equipos (públicas o autenticadas)
-router.get('/buscar-jugador/:dni', (req, res, next) => equiposController.buscarJugadorPorDni(req, res, next));
-router.get('/', (req, res, next) => equiposController.getAll(req, res, next));
-router.get('/:id', (req, res, next) => equiposController.getById(req, res, next));
+router.get('/mis-estadisticas', authMiddleware, (req, res, next) => equiposController.getMisEstadisticas(req, res, next));
+router.get('/buscar-jugador/:dni', authMiddleware, (req, res, next) => equiposController.buscarJugadorPorDni(req, res, next));
+router.get('/', optionalAuth, (req, res, next) => equiposController.getAll(req, res, next));
+router.get('/:id', optionalAuth, (req, res, next) => equiposController.getById(req, res, next));
 
 // Rutas autenticadas
 router.use(authMiddleware);
@@ -23,6 +25,10 @@ router.use(authMiddleware);
 // Inscripción de equipos por el capitán (RF-08)
 router.post('/', (req, res, next) => equiposController.inscribir(req, res, next));
 router.post('/inscribir', (req, res, next) => equiposController.inscribir(req, res, next));
+
+// Penalización y retiro de equipos por la administración (RF-05 / RF-20)
+router.put('/:id/penalizacion', requireRole('Administrador'), (req, res, next) => equiposController.penalizar(req, res, next));
+router.delete('/:id', requireRole('Administrador'), (req, res, next) => equiposController.retirar(req, res, next));
 
 // Enviar invitación a un jugador (RF-14)
 router.post('/:id/invitar', (req, res, next) => equiposController.invitar(req, res, next));

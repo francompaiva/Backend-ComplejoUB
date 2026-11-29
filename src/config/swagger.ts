@@ -708,6 +708,14 @@ Registra que el cliente no concurrió al turno reservado.
       },
     },
     '/torneos/{id}': {
+      put: {
+        summary: 'Modificar torneo con inscripciones abiertas (Administrador)',
+        tags: ['Torneos'],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { nombre: { type: 'string' }, premio: { type: 'string' }, max_equipos: { type: 'integer' }, fecha_inicio: { type: 'string', format: 'date' }, fecha_fin: { type: 'string', format: 'date' } } } } } },
+        responses: { 200: { description: 'Operación realizada.' }, 409: { description: 'No permitido en el estado actual.' } },
+      },
       get: {
         summary: 'Consultar detalle de un torneo por ID',
         tags: ['Torneos'],
@@ -776,6 +784,32 @@ Genera el calendario completo todos contra todos (con fecha libre si la cantidad
         },
       },
     },
+    '/torneos/{id}/estadisticas': {
+      get: {
+        summary: 'Goleadores, tarjetas y rendimiento del torneo',
+        tags: ['Torneos'],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: { 200: { description: 'Operación realizada.' }, 409: { description: 'No permitido en el estado actual.' } },
+      },
+    },
+    '/equipos/{id}/penalizacion': {
+      put: {
+        summary: 'Penalizar puntos a un equipo (Administrador)',
+        tags: [''],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { puntos: { type: 'integer' }, motivo: { type: 'string' } } } } } },
+        responses: { 200: { description: 'Operación realizada.' }, 409: { description: 'No permitido en el estado actual.' } },
+      },
+    },
+    '/equipos/mis-estadisticas': {
+      get: {
+        summary: 'Estadísticas personales del jugador',
+        tags: [''],
+        security: [{ bearerAuth: [] }],
+        responses: { 200: { description: 'Operación realizada.' }, 409: { description: 'No permitido en el estado actual.' } },
+      },
+    },
     '/torneos/{id}/cancelar': {
       put: {
         summary: 'Cancelar oficialmente un torneo (Administrador / Superadministrador)',
@@ -833,6 +867,13 @@ Registra un equipo y asocia a todos los integrantes de su nómina.
       },
     },
     '/equipos/{id}': {
+      delete: {
+        summary: 'Retirar equipo antes del fixture (Administrador)',
+        tags: [''],
+        security: [{ bearerAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: { 200: { description: 'Operación realizada.' }, 409: { description: 'No permitido en el estado actual.' } },
+      },
       get: {
         summary: 'Obtener información detallada de un equipo y su plantel',
         tags: ['Equipos y Jugadores'],
