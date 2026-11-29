@@ -629,7 +629,10 @@ export class AuthService {
     return { message: 'Contraseña actualizada' };
   }
 
-  /** Envía un código para restablecer la contraseña. La respuesta no revela si el correo existe. */
+  /**
+   * Envía un código para restablecer la contraseña, solo a clientes: el personal la cambia desde Mi cuenta.
+   * La respuesta no revela si el correo existe ni su rol.
+   */
   async solicitarRecuperacion(emailPedido: unknown) {
     const email = String(emailPedido ?? '').trim().toLowerCase();
     const respuesta = { message: 'Si el correo está registrado, te enviamos un código para restablecer la contraseña.' };
@@ -642,7 +645,7 @@ export class AuthService {
     recuperacionEnviada.set(email, Date.now());
     const pool = getPool()!;
     const [rows]: any = await pool.query(
-      "SELECT id, nombre, email FROM usuario WHERE email = ? AND email_verificado = true AND estado_cuenta <> 'Inactiva'",
+      "SELECT id, nombre, email FROM usuario WHERE email = ? AND rol = 'Cliente' AND email_verificado = true AND estado_cuenta <> 'Inactiva'",
       [email]
     );
     if (rows.length > 0) {
@@ -672,7 +675,7 @@ export class AuthService {
     const pool = getPool()!;
     const [r]: any = await pool.query(
       `UPDATE usuario SET contrasena_hash = ?, codigo_verificacion = NULL, codigo_expiracion = NULL
-       WHERE email = ? AND email_verificado = true AND codigo_verificacion = ? AND codigo_expiracion > NOW()`,
+       WHERE email = ? AND rol = 'Cliente' AND email_verificado = true AND codigo_verificacion = ? AND codigo_expiracion > NOW()`,
       [await bcrypt.hash(claveNueva, 10), email, codigo]
     );
     if (!/^\d{6}$/.test(codigo) || r.affectedRows !== 1) {

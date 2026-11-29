@@ -512,6 +512,14 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
     const inexistente = await api('POST', '/auth/recuperar', undefined, { email: 'no@existe.com' });
     const real = await api('POST', '/auth/recuperar', undefined, { email: 'enzo@gmail.com' });
     assert.deepEqual(inexistente, real);
+    // El personal no puede recuperar la contraseña por correo, aunque la respuesta sea la misma
+    for (const email of ['admin@complejoub.com', 'operador@complejoub.com', 'arbitro@complejoub.com']) {
+      assert.deepEqual(await api('POST', '/auth/recuperar', undefined, { email }), real);
+      assert.equal((await q('SELECT codigo_verificacion c FROM usuario WHERE email = ?', [email]))[0].c, null);
+      await q("UPDATE usuario SET codigo_verificacion = '654321', codigo_expiracion = DATE_ADD(NOW(), INTERVAL 10 MINUTE) WHERE email = ?", [email]);
+      ok(await api('POST', '/auth/restablecer', undefined, { email, codigo: '654321', contrasena: 'Intrusa123' }), 400);
+      ok(await api('POST', '/auth/login', undefined, { email, contrasena: CLAVE }));
+    }
     const [{ c }] = await q("SELECT codigo_verificacion c FROM usuario WHERE email = 'enzo@gmail.com'");
     ok(await api('POST', '/auth/restablecer', undefined, { email: 'enzo@gmail.com', codigo: c === '000000' ? '111111' : '000000', contrasena: 'Otra12345' }), 400);
     ok(await api('POST', '/auth/restablecer', undefined, { email: 'enzo@gmail.com', codigo: c, contrasena: 'Otra12345' }));
