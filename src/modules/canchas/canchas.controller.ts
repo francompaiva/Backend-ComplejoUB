@@ -13,7 +13,7 @@ export class CanchasController {
     }
   }
 
-  async getAllAdmin(req: Request, res: Response, next: NextFunction) {
+  async getAllAdmin(_req: Request, res: Response, next: NextFunction) {
     try {
       const canchas = await canchasService.getAllAdmin();
       res.status(200).json({ success: true, data: canchas });

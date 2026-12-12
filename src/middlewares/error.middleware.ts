@@ -53,10 +53,9 @@ function traducirError(err: any): { statusCode: number; message: string } {
 
 export function errorHandler(
   err: any,
-  req: Request,
+  _req: Request,
   res: Response,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  next: NextFunction
+  _next: NextFunction
 ) {
   const { statusCode, message } = traducirError(err);
 

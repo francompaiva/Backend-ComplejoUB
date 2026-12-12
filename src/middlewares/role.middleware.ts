@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { AppError } from './error.middleware.js';
 
 export function requireRole(...allowedRoles: Array<'Cliente' | 'Administrador' | 'Arbitro' | 'Superadministrador'>) {
-  return (req: Request, res: Response, next: NextFunction) => {
+  return (req: Request, _res: Response, next: NextFunction) => {
     if (!req.user) {
       return next(new AppError('No autenticado', 401));
     }

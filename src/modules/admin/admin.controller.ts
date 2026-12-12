@@ -3,7 +3,7 @@ import { validarId } from '../../utils/fechas.js';
 import { adminService } from './admin.service.js';
 
 export class AdminController {
-  async getAdministradores(req: Request, res: Response, next: NextFunction) {
+  async getAdministradores(_req: Request, res: Response, next: NextFunction) {
     try {
       const admins = await adminService.getAdministradores();
       res.status(200).json({ success: true, data: admins });
@@ -46,7 +46,7 @@ export class AdminController {
     }
   }
 
-  async getClientes(req: Request, res: Response, next: NextFunction) {
+  async getClientes(_req: Request, res: Response, next: NextFunction) {
     try {
       res.status(200).json({ success: true, data: await adminService.getClientes() });
     } catch (error) {

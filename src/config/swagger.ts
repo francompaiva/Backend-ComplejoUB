@@ -1159,32 +1159,6 @@ Recupera los datos públicos de un usuario registrado a partir de su DNI.
           409: { description: 'Ya fue respondida, las inscripciones cerraron o participa en otro equipo.' },
         },
       },
-      put: {
-        summary: 'Alias de responder invitación',
-        description: 'Usar POST.',
-        deprecated: true,
-        tags: ['Equipos y Jugadores'],
-        security: [{ bearerAuth: [] }],
-        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
-        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/ResponderInvitacionDTO' } } } },
-        responses: {
-          200: { description: 'Operación realizada.' },
-          401: { description: 'No autenticado.' },
-        },
-      },
-      patch: {
-        summary: 'Alias de responder invitación',
-        description: 'Usar POST.',
-        deprecated: true,
-        tags: ['Equipos y Jugadores'],
-        security: [{ bearerAuth: [] }],
-        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
-        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/ResponderInvitacionDTO' } } } },
-        responses: {
-          200: { description: 'Operación realizada.' },
-          401: { description: 'No autenticado.' },
-        },
-      },
     },
     '/equipos/{id}/jugadores/{jugadorId}': {
       delete: {
@@ -1209,82 +1183,6 @@ Recupera los datos públicos de un usuario registrado a partir de su DNI.
         responses: {
           200: { description: 'Próximos partidos y resultados.' },
           401: { description: 'No autenticado.' },
-        },
-      },
-    },
-    '/equipos/invitaciones': {
-      get: {
-        summary: 'Alias de mis-invitaciones',
-        description: 'Usar GET /equipos/mis-invitaciones.',
-        deprecated: true,
-        tags: ['Equipos y Jugadores'],
-        security: [{ bearerAuth: [] }],
-        responses: {
-          200: { description: 'Operación realizada.' },
-          401: { description: 'No autenticado.' },
-        },
-      },
-    },
-    '/equipos/historial': {
-      get: {
-        summary: 'Alias de mis-equipos',
-        description: 'Usar GET /equipos/mis-equipos.',
-        deprecated: true,
-        tags: ['Equipos y Jugadores'],
-        security: [{ bearerAuth: [] }],
-        responses: {
-          200: { description: 'Operación realizada.' },
-          401: { description: 'No autenticado.' },
-        },
-      },
-    },
-    '/equipos/inscribir': {
-      post: {
-        summary: 'Alias de inscripción de equipo',
-        description: 'Usar POST /equipos.',
-        deprecated: true,
-        tags: ['Equipos y Jugadores'],
-        security: [{ bearerAuth: [] }],
-        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/InscribirEquipoDTO' } } } },
-        responses: {
-          200: { description: 'Operación realizada.' },
-          401: { description: 'No autenticado.' },
-        },
-      },
-    },
-    '/equipos/{id}/responder-invitacion': {
-      post: {
-        summary: 'Alias de responder invitación',
-        description: 'Usar POST /equipos/invitaciones/{id}/responder.',
-        deprecated: true,
-        tags: ['Equipos y Jugadores'],
-        security: [{ bearerAuth: [] }],
-        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
-        requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/ResponderInvitacionDTO' } } } },
-        responses: {
-          200: { description: 'Operación realizada.' },
-          401: { description: 'No autenticado.' },
-        },
-      },
-      put: {
-        deprecated: true,
-        summary: 'Alias: aceptar o rechazar invitación a un equipo (Jugador invitado)',
-        description: 'Al aceptar, el jugador queda incorporado formalmente al plantel y se refleja en su historial deportivo.',
-        tags: ['Equipos y Jugadores'],
-        security: [{ bearerAuth: [] }],
-        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
-        requestBody: {
-          required: true,
-          content: {
-            'application/json': {
-              schema: { $ref: '#/components/schemas/ResponderInvitacionDTO' },
-            },
-          },
-        },
-        responses: {
-          200: { description: 'Respuesta registrada exitosamente.' },
-          403: { description: 'Un árbitro o una cuenta suspendida no puede sumarse.' },
-          404: { description: 'Invitación no encontrada.' },
         },
       },
     },

@@ -3,7 +3,6 @@ import { isDbConnected, getPool } from "../../config/database.js";
 import {
   store,
   TorneoModel,
-  PartidoModel,
 } from "../../config/in-memory-store.js";
 import { HORA_INICIO_PARTIDOS_TORNEO } from "../../config/constants.js";
 import { enTransaccion } from "../../utils/transaccion.js";

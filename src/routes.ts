@@ -17,7 +17,7 @@ import { asegurarConexion, estadoConexion } from './config/database.js';
 import { requireDatabase } from './middlewares/database.middleware.js';
 
 // Health check endpoint
-router.get('/health', (req, res) => {
+router.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
     database: estadoConexion() ? 'connected' : 'disconnected',

@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { reportesService } from './reportes.service.js';
 
 export class ReportesController {
-  async getDashboard(req: Request, res: Response, next: NextFunction) {
+  async getDashboard(_req: Request, res: Response, next: NextFunction) {
     try {
       const metrics = await reportesService.getDashboardMetrics();
       res.status(200).json({ success: true, data: metrics });
