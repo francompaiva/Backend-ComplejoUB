@@ -6,6 +6,7 @@
 -- Desactivar temporalmente chequeos de claves foráneas para recreación segura
 SET FOREIGN_KEY_CHECKS = 0;
 
+DROP TABLE IF EXISTS auth_rate_limit;
 DROP TABLE IF EXISTS audit_log;
 DROP TABLE IF EXISTS notificacion;
 DROP TABLE IF EXISTS sancion;
@@ -39,10 +40,12 @@ CREATE TABLE usuario (
   email_verificado BOOLEAN NOT NULL DEFAULT true,
   codigo_verificacion VARCHAR(10) NULL,
   codigo_expiracion DATETIME NULL,
+  otp_intentos INT NOT NULL DEFAULT 0,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT chk_usuario_rol CHECK (rol IN ('Cliente', 'Administrador', 'Arbitro', 'Superadministrador')),
   CONSTRAINT chk_usuario_inasistencias CHECK (inasistencias >= 0),
+  CONSTRAINT chk_usuario_otp_intentos CHECK (otp_intentos >= 0),
   CONSTRAINT chk_usuario_estado CHECK (estado_cuenta IN ('Activa', 'Suspendida', 'Inactiva'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -300,3 +303,16 @@ CREATE TABLE audit_log (
 CREATE INDEX idx_audit_entidad ON audit_log(entidad_afectada, entidad_id);
 CREATE INDEX idx_audit_usuario ON audit_log(fk_usuario_id);
 CREATE INDEX idx_audit_created ON audit_log(created_at);
+
+-- =============================================================================
+-- 12. TABLA: auth_rate_limit (Seguridad Auth / OTP / Fuerza Bruta)
+-- =============================================================================
+CREATE TABLE auth_rate_limit (
+  clave VARCHAR(180) PRIMARY KEY,
+  intentos INT NOT NULL DEFAULT 0,
+  bloqueado_hasta DATETIME NULL,
+  ultimo_evento DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT chk_rate_limit_intentos CHECK (intentos >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_auth_rate_limit_bloqueado ON auth_rate_limit(bloqueado_hasta);
