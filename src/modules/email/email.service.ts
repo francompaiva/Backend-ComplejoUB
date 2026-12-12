@@ -62,7 +62,7 @@ export class EmailService {
       // Verificación proactiva de credenciales SMTP
       this.transporter.verify((verifyErr) => {
         if (verifyErr) {
-          console.error(`[EmailService] ❌ Verificación de credenciales SMTP falló: ${verifyErr.message}. Verifica usuario y Contraseña de Aplicación en Render.`);
+          console.error(`[EmailService] ❌ Verificación de credenciales SMTP falló: ${verifyErr.message}. Verificá el usuario y la contraseña de Aplicación en Render.`);
           this.isConfigured = false;
         } else {
           console.log(`[EmailService] ✅ Conexión SMTP verificada exitosamente. Listo para entregar correos a bandejas reales.`);
@@ -171,9 +171,9 @@ export class EmailService {
       console.log(`ℹ️  [Modo Pruebas / Dev] El sistema está usando simulación local.`);
       console.log(`⚠️  Nota: Sin SMTP configurado, los correos NO se entregan a bandejas reales.`);
       if (ENV.AUTH?.OTP_MASTER_CODE) {
-        console.log(`💡 Para validar: ingresa el código ${codigo} o el bypass maestro ${ENV.AUTH.OTP_MASTER_CODE}.`);
+        console.log(`💡 Para validar: ingresá el código ${codigo} o el bypass maestro ${ENV.AUTH.OTP_MASTER_CODE}.`);
       } else {
-        console.log(`💡 Para validar: ingresa el código ${codigo}.`);
+        console.log(`💡 Para validar: ingresá el código ${codigo}.`);
       }
       console.log('======================================================\n');
     }

@@ -193,7 +193,7 @@ export class AdminService {
 
   async revocarAdministrador(targetId: number, revokedById: number) {
     if (targetId === revokedById) {
-      throw new AppError('No puedes revocar tus propios privilegios', 400);
+      throw new AppError('No podés revocar tus propios privilegios', 400);
     }
 
     if (isDbConnected()) {

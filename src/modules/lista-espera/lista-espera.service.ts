@@ -51,7 +51,7 @@ export class ListaEsperaService {
         [userId, canchaId, fecha, hora]
       );
       if (existing && existing.length > 0) {
-        throw new AppError('Ya te encuentras registrado en la lista de espera para este horario', 400);
+        throw new AppError('Ya estás anotado en la lista de espera para este horario', 400);
       }
 
       const [fila]: any = await pool.query(
@@ -80,7 +80,7 @@ export class ListaEsperaService {
         l => l.fk_usuario_id === userId && l.fk_cancha_id === canchaId && l.fecha === fecha && l.hora === hora && l.estado === 'PENDIENTE'
       );
       if (existing) {
-        throw new AppError('Ya te encuentras registrado en la lista de espera para este horario', 400);
+        throw new AppError('Ya estás anotado en la lista de espera para este horario', 400);
       }
 
       const newId = store.listasEspera.length > 0 ? Math.max(...store.listasEspera.map(l => l.id)) + 1 : 1;

@@ -877,7 +877,7 @@ export class TorneosService {
 
   /**
    * RF-07 / Admin: Eliminación de torneo y datos asociados
-   * BUG-011: Protección estricta de historial deportivo y partidos disputados
+   * Protección estricta de historial deportivo y partidos disputados
    */
   async delete(id: number, adminId: number) {
     const torneo = await this.getById(id);

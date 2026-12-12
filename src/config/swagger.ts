@@ -701,7 +701,7 @@ Calcula los horarios disponibles en intervalos de 1 hora (08:00 a 23:00).
 Reserva un turno de una hora y registra la seña del 30% (pago simulado).
 - **Límites:** hasta 90 días de anticipación; cada cliente, hasta 3 turnos por día y uno por horario.
 - **Lista de espera:** respeta los 30 minutos de prioridad del usuario avisado.
-- **Protección contra duplicados (BUG-004):** Manejo transaccional bajo alta concurrencia que previene reservas solapadas en la misma cancha, fecha y hora (HTTP 409 Conflict).
+- **Protección contra duplicados:** Manejo transaccional bajo alta concurrencia que previene reservas solapadas en la misma cancha, fecha y hora (HTTP 409 Conflict).
 - **Control de sanciones:** Si el usuario tiene 3 o más inasistencias acumuladas y sanción activa, el sistema bloquea la reserva (HTTP 403).
         `,
         tags: ['Reservas'],
@@ -890,10 +890,10 @@ Registra que el cliente no concurrió al turno reservado.
         },
       },
       delete: {
-        summary: 'Eliminar torneo con protección contra pérdida de historial (BUG-011)',
+        summary: 'Eliminar torneo con protección contra pérdida de historial',
         description: `
 Eliminación controlada de un torneo.
-- **Protección estricta (BUG-011):** Bloquea la eliminación si el torneo ya cuenta con partidos disputados, en curso o historial deportivo persistido (HTTP 400).
+- **Protección estricta:** Bloquea la eliminación si el torneo ya cuenta con partidos disputados, en curso o historial deportivo persistido (HTTP 400).
 - Solo permite eliminar torneos en fase de inscripción sin partidos jugados.
         `,
         tags: ['Torneos'],

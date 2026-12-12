@@ -108,7 +108,7 @@ async function main() {
   } catch (err: any) {
     console.error('❌ Error fatal al conectar con la base de datos MySQL:');
     console.error(`   ${err.message}`);
-    console.error('\n💡 Verifica que:');
+    console.error('\n💡 Verificá que:');
     console.error('   1. Hayas habilitado la red pública ("Public Networking") en el plugin de MySQL en Railway.');
     console.error('   2. El puerto, host, usuario y contraseña coincidan con los datos públicos.');
     console.error('   3. Estés pasando los datos mediante flags (ej: --url="..." o --host=... --port=... --user=... --password=... --database=...)\n');

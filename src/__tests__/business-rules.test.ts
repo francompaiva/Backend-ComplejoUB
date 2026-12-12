@@ -366,7 +366,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
     assert.equal(found.estado_invitacion, 'ACEPTADA');
   });
 
-  it('BUG-003: Persistencia completa de todos los jugadores de la nómina al inscribir equipo', async () => {
+  it('Persistencia completa de todos los jugadores de la nómina al inscribir equipo', async () => {
     // Torneo 2: Torneo Apertura Pádel Parejas (min 2, max 4)
     // Capitán: usuario 10 (Enzo Fernández, DNI 42991442)
     // Compañero: usuario 11 (Rodrigo De Paul, DNI 39001992)
@@ -495,7 +495,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
     );
   });
 
-  it('BUG-004: Prevenir reservas simultáneas duplicadas bajo alta concurrencia (409 Conflict)', async () => {
+  it('Prevenir reservas simultáneas duplicadas bajo alta concurrencia (409 Conflict)', async () => {
     const canchaId = 1;
     const fecha = enDias(30);
     const hora = '18:00:00';
@@ -525,7 +525,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
     }
   });
 
-  it('BUG-011: Bloquear eliminación destructiva de torneos con partidos o historial deportivo', async () => {
+  it('Bloquear eliminación destructiva de torneos con partidos o historial deportivo', async () => {
     // Torneo 1 tiene partidos en seeds/store
     await assert.rejects(
       async () => {
@@ -798,7 +798,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       async () => {
         await authService.verificarCodigo(testEmail, '000000');
       },
-      (err: any) => err.statusCode === 429 && err.message.includes('límite máximo de 5 intentos')
+      (err: any) => err.statusCode === 429 && err.message.includes('límite de 5 intentos')
     );
   });
 

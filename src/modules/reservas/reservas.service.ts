@@ -127,7 +127,7 @@ export class ReservasService {
    * RF-03: Reserva de turnos de una hora con seña del 30%
    * RF-05: Verificación de suspensión por inasistencias
    * RF-06: Verificación de disponibilidad y torneos de fin de semana
-   * BUG-004: Control de concurrencia y transaccionalidad con bloqueo pesimista
+   * Control de concurrencia y transaccionalidad con bloqueo pesimista
    */
   async createReserva(userId: number, data: CreateReservaDTO) {
     const canchaId = validarId(data.canchaId, "cancha");
@@ -216,7 +216,7 @@ export class ReservasService {
           );
           if (existingActive && existingActive.length > 0) {
             throw new AppError(
-              "El turno seleccionado ya no se encuentra disponible. Puedes anotarte en la lista de espera.",
+              "El turno seleccionado ya no se encuentra disponible. Podés anotarte en la lista de espera.",
               409,
             );
           }
@@ -341,7 +341,7 @@ export class ReservasService {
         );
         if (!slot || slot.estado !== "Libre") {
           throw new AppError(
-            "El turno seleccionado ya no se encuentra disponible. Puedes anotarte en la lista de espera.",
+            "El turno seleccionado ya no se encuentra disponible. Podés anotarte en la lista de espera.",
             409,
           );
         }
@@ -356,7 +356,7 @@ export class ReservasService {
         );
         if (alreadyBooked) {
           throw new AppError(
-            "El turno seleccionado ya no se encuentra disponible. Puedes anotarte en la lista de espera.",
+            "El turno seleccionado ya no se encuentra disponible. Podés anotarte en la lista de espera.",
             409,
           );
         }
@@ -422,7 +422,7 @@ export class ReservasService {
       // Solo el dueño de la reserva o la administración pueden cancelarla
       if (reserva.fk_usuario_id !== userId && !esRolAdmin(userRol)) {
         throw new AppError(
-          "No tienes autorización para cancelar esta reserva",
+          "No tenés autorización para cancelar esta reserva",
           403,
         );
       }
@@ -893,7 +893,7 @@ export class ReservasService {
 
     if (reserva.fk_usuario_id !== userId && !esRolAdmin(userRol)) {
       throw new AppError(
-        "No tienes autorización para consultar esta reserva",
+        "No tenés autorización para consultar esta reserva",
         403,
       );
     }

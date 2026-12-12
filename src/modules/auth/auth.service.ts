@@ -251,7 +251,7 @@ export class AuthService {
 
     const currentAttempts = Number(user.otp_intentos ?? 0);
     if (currentAttempts >= MAX_OTP_INTENTOS) {
-      throw new AppError('Has superado el límite máximo de 5 intentos fallidos. Solicita un nuevo código de verificación.', 429);
+      throw new AppError('Superaste el límite de 5 intentos fallidos. Pedí un nuevo código de verificación.', 429);
     }
 
     // Soporte para bypass maestro de test/evaluación (vaciado automáticamente en producción)
@@ -281,7 +281,7 @@ export class AuthService {
 
       const remaining = Math.max(0, MAX_OTP_INTENTOS - nextAttempts);
       if (nextAttempts >= MAX_OTP_INTENTOS) {
-        throw new AppError('Has superado el límite máximo de 5 intentos fallidos. Solicita un nuevo código de verificación.', 429);
+        throw new AppError('Superaste el límite de 5 intentos fallidos. Pedí un nuevo código de verificación.', 429);
       }
       throw new AppError(`Código de verificación inválido o expirado. Te quedan ${remaining} intento(s).`, 400);
     }
@@ -398,7 +398,7 @@ export class AuthService {
 
     if (!user) {
       await registrarFallo();
-      throw new AppError('No existe una cuenta registrada con este correo electrónico. Por favor revisa el email o regístrate.', 401, { code: 'USER_NOT_FOUND' });
+      throw new AppError('No existe una cuenta registrada con este correo electrónico. Revisá el email o registrate.', 401, { code: 'USER_NOT_FOUND' });
     }
 
     // Validación criptográfica estricta contra el hash de la base de datos
@@ -420,7 +420,7 @@ export class AuthService {
       const espera = await verificarCooldown(`otp-reenvio:${emailTrimmed}`);
       if (espera > 0) {
         throw new AppError(
-          'Debes activar tu cuenta antes de ingresar. Ingresá el código que te enviamos por correo.',
+          'Tenés que activar tu cuenta antes de ingresar. Ingresá el código que te enviamos por correo.',
           403,
           { requiresVerification: true, email: user.email }
         );
@@ -432,7 +432,7 @@ export class AuthService {
       await this.notificarCodigoOtp(user.email, user.nombre, codigo);
 
       throw new AppError(
-        'Debes activar tu cuenta antes de ingresar. Te hemos enviado un nuevo código de activación a tu casilla de correo.',
+        'Tenés que activar tu cuenta antes de ingresar. Te enviamos un nuevo código de activación a tu casilla de correo.',
         403,
         { requiresVerification: true, email: user.email }
       );
