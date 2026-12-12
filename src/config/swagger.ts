@@ -1676,7 +1676,7 @@ Crea un usuario con rol **Administrador** o **Árbitro** de forma directa e inme
     '/reportes/dashboard': {
       get: {
         summary: 'Métricas consolidadas de gestión deportiva (Administrador / Superadministrador)',
-        description: 'Métricas en tiempo real: ocupación diaria de canchas, recaudación por señas, torneos activos e inasistencias.',
+        description: 'Métricas en tiempo real: ocupación diaria de canchas, recaudación por señas, torneos activos e inasistencias. Incluye los partidos de días anteriores que siguen sin resultado (partidosSinResultado).',
         tags: ['Reportes y Auditoría'],
         security: [{ bearerAuth: [] }],
         responses: {
@@ -1698,6 +1698,20 @@ Crea un usuario con rol **Administrador** o **Árbitro** de forma directa e inme
                         ingresosInscripciones: { type: 'number', example: 140000 },
                         torneosActivos: { type: 'integer', example: 2 },
                         inasistenciasTotales: { type: 'integer', example: 1 },
+                        partidosSinResultado: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              id: { type: 'integer', example: 11 },
+                              torneo: { type: 'string', example: 'Copa Verano - Fútbol 5' },
+                              local: { type: 'string', example: 'La Maquinita' },
+                              visitante: { type: 'string', example: 'Deportivo Rayo' },
+                              fecha: { type: 'string', format: 'date', example: '2026-12-05' },
+                              hora: { type: 'string', example: '19:00' },
+                            },
+                          },
+                        },
                         tasaOcupacionHoy: { type: 'string', example: '68%' },
                         totalCanchasActivas: { type: 'integer', example: 8 },
                       },

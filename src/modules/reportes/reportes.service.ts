@@ -64,6 +64,18 @@ export class ReportesService {
         [today, desde, today, today, desde, today]
       );
 
+      // 4. Partidos de días anteriores que siguen sin resultado (RF-19)
+      const [sinResultado]: any = await pool.query(
+        `SELECT p.id, p.fecha, p.hora, t.nombre AS torneo, el.nombre AS local, ev.nombre AS visitante
+         FROM partido p
+         JOIN torneo t ON t.id = p.fk_torneo_id
+         JOIN equipo el ON el.id = p.fk_equipo_local_id
+         JOIN equipo ev ON ev.id = p.fk_equipo_visitante_id
+         WHERE p.estado IN ('PROGRAMADO', 'REPROGRAMADO') AND p.fecha < ? AND t.estado <> 'CANCELADO'
+         ORDER BY p.fecha, p.hora`,
+        [today]
+      );
+
       const porcentaje = (usados: number, posibles: number) =>
         posibles > 0 ? Math.min(100, Math.round((usados / posibles) * 1000) / 10) : 0;
       const suma = (campo: string) => deportes.reduce((acc: number, d: any) => acc + Number(d[campo]), 0);
@@ -93,6 +105,14 @@ export class ReportesService {
           ingresos: Number(d.ingresos),
           porcentaje: porcentaje(Number(d.reservas) + Number(d.partidos), Number(d.canchas) * SLOTS_POR_DIA * 30),
         })),
+        partidosSinResultado: sinResultado.map((p: any) => ({
+          id: Number(p.id),
+          torneo: p.torneo,
+          local: p.local,
+          visitante: p.visitante,
+          fecha: String(p.fecha).slice(0, 10),
+          hora: String(p.hora).slice(0, 5),
+        })),
       };
     } else {
       const confirmadasHoy = store.reservas.filter(r => r.fecha === today && r.estado === 'CONFIRMADA').length;
@@ -113,6 +133,9 @@ export class ReportesService {
         inasistenciasTotales: inasistencias,
         tasaOcupacionHoy: `${tasaOcupacion}%`,
         totalCanchasActivas: totalCanchas,
+        partidosSinResultado: store.partidos
+          .filter(p => ['PROGRAMADO', 'REPROGRAMADO'].includes(p.estado) && p.fk_equipo_visitante_id && p.fecha < today)
+          .map(p => ({ id: p.id, fecha: p.fecha, hora: p.hora.slice(0, 5) })),
       };
     }
   }

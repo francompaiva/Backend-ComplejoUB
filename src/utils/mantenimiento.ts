@@ -17,16 +17,21 @@ async function reactivarCuentas() {
   );
 }
 
-/** Torneos jugados por completo o cuya fecha de finalización ya pasó. */
+/**
+ * Torneos jugados por completo, o cuya fecha de finalización pasó sin partidos por jugar
+ * (solo quedan suspendidos). Si hay partidos sin resultado, el torneo sigue en curso
+ * hasta que se carguen o se suspendan.
+ */
 async function cerrarTorneos() {
   const hoy = hoyArgentina();
   const [candidatos]: any = await getPool()!.query(
     `SELECT t.id FROM torneo t
      LEFT JOIN (
-       SELECT fk_torneo_id, COUNT(*) AS total, SUM(estado <> 'DISPUTADO') AS pendientes
+       SELECT fk_torneo_id, COUNT(*) AS total, SUM(estado <> 'DISPUTADO') AS pendientes,
+              SUM(estado IN ('PROGRAMADO', 'REPROGRAMADO')) AS sin_jugar
        FROM partido WHERE fk_equipo_visitante_id IS NOT NULL GROUP BY fk_torneo_id
      ) p ON p.fk_torneo_id = t.id
-     WHERE (t.estado = 'EN_CURSO' AND ((p.total > 0 AND p.pendientes = 0) OR t.fecha_fin < ?))
+     WHERE (t.estado = 'EN_CURSO' AND ((p.total > 0 AND p.pendientes = 0) OR (t.fecha_fin < ? AND COALESCE(p.sin_jugar, 0) = 0)))
         OR (t.estado = 'INSCRIPCION_ABIERTA' AND t.fecha_fin < ?)`,
     [hoy, hoy]
   );
@@ -42,7 +47,15 @@ async function cerrarTorneos() {
       const jugadores = await jugadoresDeEquipos(conn, equipos.map((e: any) => e.id));
       if (t.estado === 'EN_CURSO') {
         await conn.query("UPDATE torneo SET estado = 'FINALIZADO' WHERE id = ?", [id]);
-        await notificar(conn, jugadores, 'Torneo Finalizado', `Finalizó ${t.nombre}. Campeón: ${equipos[0]?.nombre ?? '-'}.`, 'TorneoFinalizado');
+        const [disputados]: any = await conn.query(
+          "SELECT COUNT(*) AS total FROM partido WHERE fk_torneo_id = ? AND estado = 'DISPUTADO'",
+          [id]
+        );
+        // Sin partidos jugados no hay campeón que anunciar.
+        const mensaje = Number(disputados[0].total) > 0 && equipos.length > 0
+          ? `Finalizó ${t.nombre}. Campeón: ${equipos[0].nombre}.`
+          : `Finalizó ${t.nombre} sin partidos disputados.`;
+        await notificar(conn, jugadores, 'Torneo Finalizado', mensaje, 'TorneoFinalizado');
       } else {
         await conn.query("UPDATE torneo SET estado = 'CANCELADO' WHERE id = ?", [id]);
         await notificar(conn, jugadores, 'Torneo Cancelado', `${t.nombre} se canceló porque pasó su fecha sin llegar a disputarse. Se reintegra la inscripción.`, 'TorneoCancelado');

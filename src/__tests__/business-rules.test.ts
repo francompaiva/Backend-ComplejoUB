@@ -5,6 +5,7 @@ import { TorneosService } from '../modules/torneos/torneos.service.js';
 import { AuthService } from '../modules/auth/auth.service.js';
 import { EquiposService } from '../modules/equipos/equipos.service.js';
 import { AdminService } from '../modules/admin/admin.service.js';
+import { ReportesService } from '../modules/reportes/reportes.service.js';
 import { store } from '../config/in-memory-store.js';
 import { esOrigenPermitido, parsearOrigenesCors } from '../config/cors.js';
 import { EmailService } from '../modules/email/email.service.js';
@@ -943,6 +944,19 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
     }
     assert.equal(usuario.codigo_verificacion, null);
     assert.equal(usuario.otp_intentos, 5);
+  });
+  it('Reportes: avisa los partidos de días anteriores que siguen sin resultado', async () => {
+    const base = { fk_torneo_id: 1, fk_cancha_id: 1, fk_equipo_local_id: 1, fk_equipo_visitante_id: 2, fk_arbitro_id: null, numero_fecha: 9, hora: '19:00:00', goles_local: null, goles_visitante: null, observaciones: null } as any;
+    store.partidos.push({ ...base, id: 9001, fecha: enDias(-2), estado: 'PROGRAMADO' });
+    store.partidos.push({ ...base, id: 9002, fecha: enDias(-2), estado: 'DISPUTADO', goles_local: 1, goles_visitante: 0 });
+    store.partidos.push({ ...base, id: 9003, fecha: enDias(3), estado: 'PROGRAMADO' });
+    try {
+      const ids = (await new ReportesService().getDashboardMetrics()).partidosSinResultado.map((p) => p.id);
+      assert.ok(ids.includes(9001), 'el partido vencido sin resultado debe avisarse');
+      assert.ok(!ids.includes(9002) && !ids.includes(9003), 'ni los disputados ni los futuros se avisan');
+    } finally {
+      store.partidos = store.partidos.filter((p) => p.id < 9001 || p.id > 9003);
+    }
   });
 });
 
