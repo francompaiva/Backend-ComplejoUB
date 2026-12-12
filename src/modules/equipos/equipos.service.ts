@@ -444,9 +444,9 @@ export class EquiposService {
         }
 
         // Re-verificar RF-16 bajo bloqueo de transacción para prevenir carreras
-        await this.validarNoParticipaEnTorneoDb(connection, capitanId, torneoId, capitanUser.nombre, capDni || undefined);
+        await this.validarNoParticipaEnTorneo(capitanId, torneoId, capitanUser.nombre, capDni || undefined, 0, connection);
         for (const t of resolvedTeammates) {
-          await this.validarNoParticipaEnTorneoDb(connection, t.user.id, torneoId, t.user.nombre, t.dni);
+          await this.validarNoParticipaEnTorneo(t.user.id, torneoId, t.user.nombre, t.dni, 0, connection);
         }
 
         // Insertar el equipo
@@ -661,7 +661,7 @@ export class EquiposService {
         if (Number(cupo[0].cnt) >= equipo.max_jugadores_equipo) {
           throw new AppError(`Se alcanzó el límite máximo de ${equipo.max_jugadores_equipo} jugadores para este deporte`, 400);
         }
-        await this.validarNoParticipaEnTorneoDb(conn, invitedUser.id, equipo.fk_torneo_id, invitedUser.nombre);
+        await this.validarNoParticipaEnTorneo(invitedUser.id, equipo.fk_torneo_id, invitedUser.nombre, undefined, 0, conn);
 
         if (dorsal !== null) {
           const [usado]: any = await conn.query(
@@ -865,7 +865,7 @@ export class EquiposService {
           if (estaSuspendido(yo[0])) {
             throw new AppError('Tu cuenta está suspendida: no podés sumarte a un equipo', 403);
           }
-          await this.validarNoParticipaEnTorneoDb(conn, usuarioId, eq[0].fk_torneo_id, eq[0].jugador, undefined, equipoId);
+          await this.validarNoParticipaEnTorneo(usuarioId, eq[0].fk_torneo_id, eq[0].jugador, undefined, equipoId, conn);
         }
 
         await conn.query(
@@ -907,53 +907,31 @@ export class EquiposService {
   /**
    * RF-16: Control de participación: Un jugador no puede estar en dos equipos del mismo torneo
    */
-  async validarNoParticipaEnTorneo(usuarioId: number, torneoId: number, nombre?: string, dni?: string, equipoExcluido = 0) {
-    const ident = nombre ? (dni ? `"${nombre}" (DNI: ${dni})` : `"${nombre}"`) : 'El jugador';
-    if (isDbConnected()) {
-      const pool = getPool()!;
-      const [rows]: any = await pool.query(
+  async validarNoParticipaEnTorneo(usuarioId: number, torneoId: number, nombre?: string, dni?: string, equipoExcluido = 0, conn?: any) {
+    const ident = nombre ? (dni ? ` "${nombre}" (DNI: ${dni})` : ` "${nombre}"`) : '';
+    const rechazar = (equipo?: string) => {
+      throw new AppError(
+        `El jugador${ident} ya se encuentra inscripto o invitado en el equipo '${equipo}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
+        409
+      );
+    };
+    if (conn || isDbConnected()) {
+      // Dentro de una transacción se usa su conexión, para leer lo que ya bloqueó.
+      const [rows]: any = await (conn ?? getPool()!).query(
         `SELECT e.nombre as equipo_nombre
          FROM equipo_jugador ej
          JOIN equipo e ON ej.fk_equipo_id = e.id
          WHERE ej.fk_usuario_id = ? AND e.fk_torneo_id = ? AND ej.estado_invitacion IN ('ACEPTADA', 'PENDIENTE') AND e.id <> ?`,
         [usuarioId, torneoId, equipoExcluido]
       );
-      if (rows && rows.length > 0) {
-        throw new AppError(
-          `El jugador ${ident} ya se encuentra inscripto o invitado en el equipo '${rows[0].equipo_nombre}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
-          409
-        );
-      }
+      if (rows && rows.length > 0) rechazar(rows[0].equipo_nombre);
     } else {
       const part = store.equipoJugadores.find(ej => {
         if (ej.fk_usuario_id !== usuarioId || ej.estado_invitacion === 'RECHAZADA' || ej.fk_equipo_id === equipoExcluido) return false;
         const eq = store.equipos.find(e => e.id === ej.fk_equipo_id);
         return eq && eq.fk_torneo_id === torneoId;
       });
-      if (part) {
-        const eq = store.equipos.find(e => e.id === part.fk_equipo_id);
-        throw new AppError(
-          `El jugador ${ident} ya se encuentra inscripto o invitado en el equipo '${eq?.nombre}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
-          409
-        );
-      }
-    }
-  }
-
-  private async validarNoParticipaEnTorneoDb(conn: any, usuarioId: number, torneoId: number, nombre?: string, dni?: string, equipoExcluido = 0) {
-    const ident = nombre ? (dni ? `"${nombre}" (DNI: ${dni})` : `"${nombre}"`) : 'El jugador';
-    const [rows]: any = await conn.query(
-      `SELECT e.nombre as equipo_nombre
-       FROM equipo_jugador ej
-       JOIN equipo e ON ej.fk_equipo_id = e.id
-       WHERE ej.fk_usuario_id = ? AND e.fk_torneo_id = ? AND ej.estado_invitacion IN ('ACEPTADA', 'PENDIENTE') AND e.id <> ?`,
-      [usuarioId, torneoId, equipoExcluido]
-    );
-    if (rows && rows.length > 0) {
-      throw new AppError(
-        `El jugador ${ident} ya se encuentra inscripto o invitado en el equipo '${rows[0].equipo_nombre}' dentro de este mismo torneo. No se permite jugar en más de un equipo por certamen.`,
-        409
-      );
+      if (part) rechazar(store.equipos.find(e => e.id === part.fk_equipo_id)?.nombre);
     }
   }
 

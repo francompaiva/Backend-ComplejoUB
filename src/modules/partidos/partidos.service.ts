@@ -1,7 +1,7 @@
 import { AppError } from "../../middlewares/error.middleware.js";
 import type { PoolConnection } from "mysql2/promise";
 import { isDbConnected, getPool } from "../../config/database.js";
-import { store } from "../../config/in-memory-store.js";
+import { store, type PartidoModel } from "../../config/in-memory-store.js";
 import { enTransaccion } from "../../utils/transaccion.js";
 import { auditar, jugadoresDeEquipos, notificar } from "../../utils/notificar.js";
 import { esRolAdmin } from "../../utils/roles.js";
@@ -81,6 +81,40 @@ export interface ReprogramarPartidoDTO {
   hora: string;
 }
 
+/** Partido con los nombres del torneo, la cancha, los equipos y el árbitro. */
+const SELECT_PARTIDO = `
+  SELECT p.*, t.nombre as torneo_nombre, COALESCE(c.nombre, IF(p.fk_equipo_visitante_id IS NULL, 'Fecha Libre', 'Sin cancha asignada')) as cancha_nombre, t.deporte as torneo_deporte,
+         el.nombre as equipo_local, ev.nombre as equipo_visitante,
+         u.nombre as arbitro_nombre
+  FROM partido p
+  JOIN torneo t ON p.fk_torneo_id = t.id
+  LEFT JOIN cancha c ON p.fk_cancha_id = c.id
+  JOIN equipo el ON p.fk_equipo_local_id = el.id
+  LEFT JOIN equipo ev ON p.fk_equipo_visitante_id = ev.id
+  LEFT JOIN usuario u ON p.fk_arbitro_id = u.id
+`;
+
+/** Lo mismo que SELECT_PARTIDO, para la base en memoria. */
+function conNombresEnMemoria(p: PartidoModel) {
+  const t = store.torneos.find((tor) => tor.id === p.fk_torneo_id);
+  const c = store.canchas.find((ca) => ca.id === p.fk_cancha_id);
+  const el = store.equipos.find((e) => e.id === p.fk_equipo_local_id);
+  const ev = p.fk_equipo_visitante_id
+    ? store.equipos.find((e) => e.id === p.fk_equipo_visitante_id)
+    : null;
+  const u = p.fk_arbitro_id
+    ? store.usuarios.find((usr) => usr.id === p.fk_arbitro_id)
+    : null;
+  return {
+    ...p,
+    torneo_nombre: t?.nombre || "",
+    cancha_nombre: c?.nombre || "Cancha",
+    equipo_local: el?.nombre || "Local",
+    equipo_visitante: ev ? ev.nombre : "Fecha Libre",
+    arbitro_nombre: u ? u.nombre : "Sin designar",
+  };
+}
+
 export class PartidosService {
   async getAll(
     torneoId?: number,
@@ -89,19 +123,7 @@ export class PartidosService {
     numeroFecha?: number,
   ) {
     if (isDbConnected()) {
-      const pool = getPool()!;
-      let query = `
-        SELECT p.*, t.nombre as torneo_nombre, COALESCE(c.nombre, IF(p.fk_equipo_visitante_id IS NULL, 'Fecha Libre', 'Sin cancha asignada')) as cancha_nombre, t.deporte as torneo_deporte,
-               el.nombre as equipo_local, ev.nombre as equipo_visitante,
-               u.nombre as arbitro_nombre
-        FROM partido p
-        JOIN torneo t ON p.fk_torneo_id = t.id
-        LEFT JOIN cancha c ON p.fk_cancha_id = c.id
-        JOIN equipo el ON p.fk_equipo_local_id = el.id
-        LEFT JOIN equipo ev ON p.fk_equipo_visitante_id = ev.id
-        LEFT JOIN usuario u ON p.fk_arbitro_id = u.id
-        WHERE 1=1
-      `;
+      let query = SELECT_PARTIDO + " WHERE 1=1";
       const params: any[] = [];
       if (torneoId) {
         query += " AND p.fk_torneo_id = ?";
@@ -120,7 +142,7 @@ export class PartidosService {
         params.push(numeroFecha);
       }
       query += " ORDER BY p.numero_fecha ASC, p.fecha ASC, p.hora ASC";
-      const [rows] = await pool.query(query, params);
+      const [rows] = await getPool()!.query(query, params);
       return rows;
     } else {
       let list = store.partidos;
@@ -129,46 +151,14 @@ export class PartidosService {
       if (fecha) list = list.filter((p) => p.fecha === fecha);
       if (numeroFecha)
         list = list.filter((p) => p.numero_fecha === numeroFecha);
-
-      return list.map((p) => {
-        const t = store.torneos.find((tor) => tor.id === p.fk_torneo_id);
-        const c = store.canchas.find((ca) => ca.id === p.fk_cancha_id);
-        const el = store.equipos.find((e) => e.id === p.fk_equipo_local_id);
-        const ev = p.fk_equipo_visitante_id
-          ? store.equipos.find((e) => e.id === p.fk_equipo_visitante_id)
-          : null;
-        const u = p.fk_arbitro_id
-          ? store.usuarios.find((usr) => usr.id === p.fk_arbitro_id)
-          : null;
-
-        return {
-          ...p,
-          torneo_nombre: t?.nombre || "",
-          cancha_nombre: c?.nombre || "Cancha",
-          equipo_local: el?.nombre || "Local",
-          equipo_visitante: ev ? ev.nombre : "Fecha Libre",
-          arbitro_nombre: u ? u.nombre : "Sin designar",
-        };
-      });
+      return list.map(conNombresEnMemoria);
     }
   }
 
   async getById(id: number) {
     if (isDbConnected()) {
       const pool = getPool()!;
-      const [rows]: any = await pool.query(
-        `SELECT p.*, t.nombre as torneo_nombre, COALESCE(c.nombre, IF(p.fk_equipo_visitante_id IS NULL, 'Fecha Libre', 'Sin cancha asignada')) as cancha_nombre, t.deporte as torneo_deporte,
-               el.nombre as equipo_local, ev.nombre as equipo_visitante,
-               u.nombre as arbitro_nombre
-        FROM partido p
-        JOIN torneo t ON p.fk_torneo_id = t.id
-        LEFT JOIN cancha c ON p.fk_cancha_id = c.id
-        JOIN equipo el ON p.fk_equipo_local_id = el.id
-        LEFT JOIN equipo ev ON p.fk_equipo_visitante_id = ev.id
-        LEFT JOIN usuario u ON p.fk_arbitro_id = u.id
-        WHERE p.id = ?`,
-        [id],
-      );
+      const [rows]: any = await pool.query(SELECT_PARTIDO + " WHERE p.id = ?", [id]);
       if (!rows || rows.length === 0)
         throw new AppError("Partido no encontrado", 404);
       const [goleadores]: any = await pool.query(
@@ -179,23 +169,7 @@ export class PartidosService {
     } else {
       const p = store.partidos.find((part) => part.id === id);
       if (!p) throw new AppError("Partido no encontrado", 404);
-      const t = store.torneos.find((tor) => tor.id === p.fk_torneo_id);
-      const c = store.canchas.find((ca) => ca.id === p.fk_cancha_id);
-      const el = store.equipos.find((e) => e.id === p.fk_equipo_local_id);
-      const ev = p.fk_equipo_visitante_id
-        ? store.equipos.find((e) => e.id === p.fk_equipo_visitante_id)
-        : null;
-      const u = p.fk_arbitro_id
-        ? store.usuarios.find((usr) => usr.id === p.fk_arbitro_id)
-        : null;
-      return {
-        ...p,
-        torneo_nombre: t?.nombre || "",
-        cancha_nombre: c?.nombre || "Cancha",
-        equipo_local: el?.nombre || "Local",
-        equipo_visitante: ev ? ev.nombre : "Fecha Libre",
-        arbitro_nombre: u ? u.nombre : "Sin designar",
-      };
+      return conNombresEnMemoria(p);
     }
   }
 

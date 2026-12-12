@@ -33,6 +33,54 @@ const BLOQUEO_LOGIN_SEGUNDOS = 15 * 60;
 const COOLDOWN_OTP_SEGUNDOS = 60;
 const MAX_OTP_INTENTOS = 5;
 
+type ResultadoEnvio = { delivered: boolean; isSandbox: boolean };
+
+/** Rechaza el pedido si ese correo ya pidió un código hace menos de 60 segundos. */
+async function exigirCooldownOtp(email: string) {
+  const espera = await verificarCooldown(`otp-reenvio:${email}`);
+  if (espera > 0) {
+    throw new AppError(`Tenés que esperar ${espera} segundos antes de pedir otro código de verificación.`, 429);
+  }
+}
+
+const registrarEnvioOtp = (email: string) => registrarCooldown(`otp-reenvio:${email}`, COOLDOWN_OTP_SEGUNDOS);
+
+/** Código de 6 dígitos que vence a los 15 minutos. */
+function nuevoCodigoOtp() {
+  return {
+    codigo: randomInt(100000, 1000000).toString(),
+    expiracion: new Date(Date.now() + 15 * 60 * 1000),
+  };
+}
+
+/** Elige el mensaje según si el correo se entregó, si es modo pruebas o si falló. */
+function mensajeEnvio(res: ResultadoEnvio, entregado: string, pruebas: string, fallo: string) {
+  if (res.delivered) return entregado;
+  return res.isSandbox ? pruebas : fallo;
+}
+
+function respuestaRegistro(email: string, res: ResultadoEnvio, actualizado: boolean) {
+  return {
+    requiresVerification: true,
+    email,
+    emailDelivered: res.delivered,
+    isSandbox: res.isSandbox,
+    message: actualizado
+      ? mensajeEnvio(
+          res,
+          'Registro actualizado. Te enviamos un nuevo código de activación de 6 dígitos a tu casilla de correo.',
+          'Registro actualizado (Modo Pruebas): Se generó tu código de activación.',
+          'Registro actualizado, pero el servidor SMTP no pudo entregar el correo en tu casilla.'
+        )
+      : mensajeEnvio(
+          res,
+          'Registro iniciado. Te enviamos un código de 6 dígitos para verificar tu cuenta.',
+          'Registro iniciado (Modo Pruebas): Se generó tu código de verificación.',
+          'Registro iniciado, pero el servidor SMTP no pudo entregar el correo en tu casilla.'
+        ),
+  };
+}
+
 export class AuthService {
   private async notificarCodigoOtp(email: string, nombre: string, codigo: string) {
     try {
@@ -82,20 +130,18 @@ export class AuthService {
     }
 
     // Rate limiting persistente: máximo 1 solicitud cada 60 segundos por correo
-    const waitSecs = await verificarCooldown(`otp-reenvio:${emailTrimmed}`);
-    if (waitSecs > 0) {
-      throw new AppError(`Debes esperar ${waitSecs} segundos antes de solicitar otro código de verificación.`, 429);
-    }
+    await exigirCooldownOtp(emailTrimmed);
 
     const salt = await bcrypt.genSalt(10);
     const hash = await bcrypt.hash(contrasena, salt);
+    const { codigo, expiracion } = nuevoCodigoOtp();
 
-    // Generar código OTP de 6 dígitos con expiración de 15 minutos
-    const codigo = randomInt(100000, 1000000).toString();
-    const expiracion = new Date(Date.now() + 15 * 60 * 1000);
-
-    // Se registra recién cuando los datos son válidos, para no penalizar un intento rechazado.
-    const registrarSolicitud = () => registrarCooldown(`otp-reenvio:${emailTrimmed}`, COOLDOWN_OTP_SEGUNDOS);
+    // El cooldown se registra recién cuando los datos son válidos, para no penalizar un intento rechazado.
+    const enviarCodigo = async (actualizado: boolean) => {
+      await registrarEnvioOtp(emailTrimmed);
+      const emailRes = await this.notificarCodigoOtp(emailTrimmed, nombre, codigo);
+      return respuestaRegistro(emailTrimmed, emailRes, actualizado);
+    };
 
     if (isDbConnected()) {
       const pool = getPool()!;
@@ -120,19 +166,7 @@ export class AuthService {
             'UPDATE usuario SET nombre = ?, contrasena_hash = ?, dni = ?, telefono = ?, codigo_verificacion = ?, codigo_expiracion = ?, otp_intentos = 0 WHERE id = ?',
             [nombre, hash, dni, telefono || null, codigo, expiracion, existing[0].id]
           );
-          await registrarSolicitud();
-          const emailRes = await this.notificarCodigoOtp(emailTrimmed, nombre, codigo);
-          return {
-            requiresVerification: true,
-            email: emailTrimmed,
-            emailDelivered: emailRes.delivered,
-            isSandbox: emailRes.isSandbox,
-            message: emailRes.delivered
-              ? 'Registro actualizado. Te enviamos un nuevo código de activación de 6 dígitos a tu casilla de correo.'
-              : (emailRes.isSandbox
-                  ? 'Registro actualizado (Modo Pruebas): Se generó tu código de activación.'
-                  : 'Registro actualizado, pero el servidor SMTP no pudo entregar el correo en tu casilla.'),
-          };
+          return enviarCodigo(true);
         }
         throw new AppError('El correo electrónico ya se encuentra registrado y activo', 409);
       }
@@ -142,21 +176,7 @@ export class AuthService {
          VALUES (?, ?, ?, ?, ?, ?, false, ?, ?, 0)`,
         [nombre, emailTrimmed, hash, dni, rol, telefono || null, codigo, expiracion]
       );
-
-      await registrarSolicitud();
-      const emailRes = await this.notificarCodigoOtp(emailTrimmed, nombre, codigo);
-
-      return {
-        requiresVerification: true,
-        email: emailTrimmed,
-        emailDelivered: emailRes.delivered,
-        isSandbox: emailRes.isSandbox,
-        message: emailRes.delivered
-          ? 'Registro iniciado. Te enviamos un código de 6 dígitos para verificar tu cuenta.'
-          : (emailRes.isSandbox
-              ? 'Registro iniciado (Modo Pruebas): Se generó tu código de verificación.'
-              : 'Registro iniciado, pero el servidor SMTP no pudo entregar el correo en tu casilla.'),
-      };
+      return enviarCodigo(false);
     } else {
       // Validar unicidad de DNI en memoria
       const existingDni = store.usuarios.find(u => u.dni && String(u.dni).replace(/\D/g, '') === dni);
@@ -174,19 +194,7 @@ export class AuthService {
           existing.codigo_verificacion = codigo;
           existing.codigo_expiracion = expiracion.toISOString();
           existing.otp_intentos = 0;
-          await registrarSolicitud();
-          const emailRes = await this.notificarCodigoOtp(emailTrimmed, nombre, codigo);
-          return {
-            requiresVerification: true,
-            email: emailTrimmed,
-            emailDelivered: emailRes.delivered,
-            isSandbox: emailRes.isSandbox,
-            message: emailRes.delivered
-              ? 'Registro actualizado. Te enviamos un nuevo código de activación de 6 dígitos a tu casilla de correo.'
-              : (emailRes.isSandbox
-                  ? 'Registro actualizado (Modo Pruebas): Se generó tu código de activación.'
-                  : 'Registro actualizado, pero el servidor SMTP no pudo entregar el correo en tu casilla.'),
-          };
+          return enviarCodigo(true);
         }
         throw new AppError('El correo electrónico ya se encuentra registrado', 409);
       }
@@ -210,21 +218,7 @@ export class AuthService {
         created_at: new Date().toISOString(),
       };
       store.usuarios.push(newUser);
-
-      await registrarSolicitud();
-      const emailRes = await this.notificarCodigoOtp(emailTrimmed, nombre, codigo);
-
-      return {
-        requiresVerification: true,
-        email: emailTrimmed,
-        emailDelivered: emailRes.delivered,
-        isSandbox: emailRes.isSandbox,
-        message: emailRes.delivered
-          ? 'Registro iniciado. Te enviamos un código de 6 dígitos para verificar tu cuenta.'
-          : (emailRes.isSandbox
-              ? 'Registro iniciado (Modo Pruebas): Se generó tu código de verificación.'
-              : 'Registro iniciado, pero el servidor SMTP no pudo entregar el correo en tu casilla.'),
-      };
+      return enviarCodigo(false);
     }
   }
 
@@ -327,60 +321,49 @@ export class AuthService {
     const emailTrimmed = email.trim().toLowerCase();
 
     // Rate limiting persistente: máximo 1 solicitud cada 60 segundos por correo
-    const waitSecs = await verificarCooldown(`otp-reenvio:${emailTrimmed}`);
-    if (waitSecs > 0) {
-      throw new AppError(`Debes esperar ${waitSecs} segundos antes de solicitar otro código de verificación.`, 429);
-    }
+    await exigirCooldownOtp(emailTrimmed);
 
-    const codigo = randomInt(100000, 1000000).toString();
-    const expiracion = new Date(Date.now() + 15 * 60 * 1000);
-
+    let user: any;
     if (isDbConnected()) {
-      const pool = getPool()!;
-      const [rows]: any = await pool.query('SELECT * FROM usuario WHERE email = ?', [emailTrimmed]);
-      if (!rows || rows.length === 0) throw new AppError('Usuario no encontrado', 404);
-      const user = rows[0];
-      if (user.email_verificado) throw new AppError('La cuenta ya se encuentra verificada. Iniciá sesión.', 409);
+      const [rows]: any = await getPool()!.query('SELECT * FROM usuario WHERE email = ?', [emailTrimmed]);
+      user = rows?.[0];
+    } else {
+      user = store.usuarios.find(u => u.email.toLowerCase() === emailTrimmed);
+    }
+    if (!user) throw new AppError('Usuario no encontrado', 404);
+    if (user.email_verificado) throw new AppError('La cuenta ya se encuentra verificada. Iniciá sesión.', 409);
 
-      await pool.query(
+    const codigo = await this.guardarNuevoCodigo(user);
+    await registrarEnvioOtp(emailTrimmed);
+
+    const emailRes = await this.notificarCodigoOtp(emailTrimmed, user.nombre, codigo);
+    return {
+      success: true,
+      emailDelivered: emailRes.delivered,
+      isSandbox: emailRes.isSandbox,
+      message: mensajeEnvio(
+        emailRes,
+        'Nuevo código enviado exitosamente a tu correo.',
+        'Nuevo código generado (Modo Pruebas).',
+        'Nuevo código generado, pero el servidor SMTP no pudo entregar el correo.'
+      ),
+    };
+  }
+
+  /** Genera un código nuevo, lo guarda en el usuario y reinicia sus intentos. */
+  private async guardarNuevoCodigo(user: any) {
+    const { codigo, expiracion } = nuevoCodigoOtp();
+    if (isDbConnected()) {
+      await getPool()!.query(
         'UPDATE usuario SET codigo_verificacion = ?, codigo_expiracion = ?, otp_intentos = 0 WHERE id = ?',
         [codigo, expiracion, user.id]
       );
-      await registrarCooldown(`otp-reenvio:${emailTrimmed}`, COOLDOWN_OTP_SEGUNDOS);
-
-      const emailRes = await this.notificarCodigoOtp(emailTrimmed, user.nombre, codigo);
-      return {
-        success: true,
-        emailDelivered: emailRes.delivered,
-        isSandbox: emailRes.isSandbox,
-        message: emailRes.delivered
-          ? 'Nuevo código enviado exitosamente a tu correo.'
-          : (emailRes.isSandbox
-              ? 'Nuevo código generado (Modo Pruebas).'
-              : 'Nuevo código generado, pero el servidor SMTP no pudo entregar el correo.'),
-      };
     } else {
-      const user = store.usuarios.find(u => u.email.toLowerCase() === emailTrimmed);
-      if (!user) throw new AppError('Usuario no encontrado', 404);
-      if (user.email_verificado) throw new AppError('La cuenta ya se encuentra verificada. Iniciá sesión.', 409);
-
       user.codigo_verificacion = codigo;
       user.codigo_expiracion = expiracion.toISOString();
       user.otp_intentos = 0;
-      await registrarCooldown(`otp-reenvio:${emailTrimmed}`, COOLDOWN_OTP_SEGUNDOS);
-
-      const emailRes = await this.notificarCodigoOtp(emailTrimmed, user.nombre, codigo);
-      return {
-        success: true,
-        emailDelivered: emailRes.delivered,
-        isSandbox: emailRes.isSandbox,
-        message: emailRes.delivered
-          ? 'Nuevo código enviado exitosamente a tu correo.'
-          : (emailRes.isSandbox
-              ? 'Nuevo código generado (Modo Pruebas).'
-              : 'Nuevo código generado, pero el servidor SMTP no pudo entregar el correo.'),
-      };
     }
+    return codigo;
   }
 
   async login(data: LoginDTO, ip = '') {
@@ -442,23 +425,10 @@ export class AuthService {
           { requiresVerification: true, email: user.email }
         );
       }
-      await registrarCooldown(`otp-reenvio:${emailTrimmed}`, COOLDOWN_OTP_SEGUNDOS);
+      await registrarEnvioOtp(emailTrimmed);
 
       // Generar nuevo código OTP y reenviar por correo automáticamente
-      const codigo = randomInt(100000, 1000000).toString();
-      const expiracion = new Date(Date.now() + 15 * 60 * 1000);
-
-      if (isDbConnected()) {
-        await getPool()!.query(
-          'UPDATE usuario SET codigo_verificacion = ?, codigo_expiracion = ?, otp_intentos = 0 WHERE id = ?',
-          [codigo, expiracion, user.id]
-        );
-      } else {
-        user.codigo_verificacion = codigo;
-        user.codigo_expiracion = expiracion.toISOString();
-        user.otp_intentos = 0;
-      }
-
+      const codigo = await this.guardarNuevoCodigo(user);
       await this.notificarCodigoOtp(user.email, user.nombre, codigo);
 
       throw new AppError(
@@ -639,33 +609,22 @@ export class AuthService {
     }
     await registrarCooldown(claveRec, COOLDOWN_OTP_SEGUNDOS);
 
-    const codigo = randomInt(100000, 1000000).toString();
-    const expiracion = new Date(Date.now() + 15 * 60 * 1000);
-
+    let user: any;
     if (isDbConnected()) {
-      const pool = getPool()!;
-      const [rows]: any = await pool.query(
+      const [rows]: any = await getPool()!.query(
         "SELECT id, nombre, email FROM usuario WHERE email = ? AND rol = 'Cliente' AND email_verificado = true AND estado_cuenta <> 'Inactiva'",
         [email]
       );
-      if (rows.length > 0) {
-        await pool.query(
-          'UPDATE usuario SET codigo_verificacion = ?, codigo_expiracion = ?, otp_intentos = 0 WHERE id = ?',
-          [codigo, expiracion, rows[0].id]
-        );
-        // Sin esperar el envío: el tiempo de respuesta tampoco delata si la cuenta existe.
-        void emailService.enviarCodigoRecuperacion(rows[0].email, rows[0].nombre, codigo).catch(() => undefined);
-      }
+      user = rows[0];
     } else {
-      const user = store.usuarios.find(
+      user = store.usuarios.find(
         u => u.email.toLowerCase() === email && u.rol === 'Cliente' && u.email_verificado && u.estado_cuenta !== 'Inactiva'
       );
-      if (user) {
-        user.codigo_verificacion = codigo;
-        user.codigo_expiracion = expiracion.toISOString();
-        user.otp_intentos = 0;
-        void emailService.enviarCodigoRecuperacion(user.email, user.nombre, codigo).catch(() => undefined);
-      }
+    }
+    if (user) {
+      const codigo = await this.guardarNuevoCodigo(user);
+      // Sin esperar el envío: el tiempo de respuesta tampoco delata si la cuenta existe.
+      void emailService.enviarCodigoRecuperacion(user.email, user.nombre, codigo).catch(() => undefined);
     }
     return respuesta;
   }
