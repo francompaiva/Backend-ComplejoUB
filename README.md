@@ -27,7 +27,7 @@ El código fuente sigue el patrón modular por dominio: cada funcionalidad agrup
 Backend-ComplejoUB/
 ├── database/                          # Scripts SQL DDL, DML y lógica procedural
 │   ├── schema.sql                     # Creación de las 12 tablas relacionales con restricciones
-│   ├── procedures_and_triggers.sql    # Procedimientos almacenados y triggers de negocio
+│   ├── procedures_and_triggers.sql    # Procedimientos y triggers opcionales (solo instalación local)
 │   └── seeds.sql                      # Datos iniciales (usuarios, canchas, torneos y partidos)
 ├── src/
 │   ├── server.ts                      # Configuración de Express, middlewares y arranque HTTP
@@ -133,7 +133,7 @@ mysql -u root -p < database/procedures_and_triggers.sql
 
 #### Opción C — Script del proyecto:
 ```bash
-npm run db:setup     # Crea esquema, triggers y datos de prueba en una base vacía
+npm run db:setup     # Crea esquema, procedimientos y datos de prueba en una base vacía
 npm run db:migrate   # Actualiza una base existente sin borrar datos
 ```
 `db:setup` se niega a ejecutarse sobre una base con tablas, salvo que se agregue `-- --borrar-datos`.
