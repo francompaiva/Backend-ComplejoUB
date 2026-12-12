@@ -6,6 +6,7 @@ import { AuthService } from '../modules/auth/auth.service.js';
 import { EquiposService } from '../modules/equipos/equipos.service.js';
 import { AdminService } from '../modules/admin/admin.service.js';
 import { store } from '../config/in-memory-store.js';
+import { esOrigenPermitido, parsearOrigenesCors } from '../config/cors.js';
 
 // Fechas relativas a hoy (Argentina): las pruebas no dependen del calendario.
 const enDias = (n: number) => new Date(Date.now() - 3 * 3600000 + n * 86400000).toISOString().slice(0, 10);
@@ -852,6 +853,21 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       },
       (err: any) => err.statusCode === 429 && err.message.includes('esperar')
     );
+  });
+  it('Seguridad CORS: rechaza *.vercel.app ajenos y localhost en producción', () => {
+    const permitidos = parsearOrigenesCors('*, https://frontend-complejo-ub.vercel.app/, javascript:alert(1)');
+    assert.deepEqual(permitidos, ['https://frontend-complejo-ub.vercel.app']);
+
+    assert.equal(esOrigenPermitido('https://frontend-complejo-ub.vercel.app', permitidos, 'production'), true);
+    assert.equal(esOrigenPermitido('https://phishing-ub.vercel.app', permitidos, 'production'), false);
+    assert.equal(esOrigenPermitido('http://localhost:5173', permitidos, 'production'), false);
+    assert.equal(esOrigenPermitido('http://127.0.0.1:5173', permitidos, 'production'), false);
+    assert.equal(esOrigenPermitido('null', permitidos, 'production'), false);
+
+    // En desarrollo sí permite localhost / 127.0.0.1, pero nunca *.vercel.app ajenos
+    assert.equal(esOrigenPermitido('http://localhost:5173', permitidos, 'development'), true);
+    assert.equal(esOrigenPermitido('http://127.0.0.1:5173', permitidos, 'development'), true);
+    assert.equal(esOrigenPermitido('https://phishing-ub.vercel.app', permitidos, 'development'), false);
   });
 });
 

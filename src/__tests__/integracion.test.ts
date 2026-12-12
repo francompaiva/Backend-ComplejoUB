@@ -47,6 +47,7 @@ async function arrancar() {
     cwd: raiz,
     env: {
       ...process.env, NODE_TEST_CONTEXT: undefined, NODE_ENV: 'development', PORT: String(PUERTO), DATABASE_URL: '', DB_URI: '',
+      CORS_ORIGIN: 'https://frontend-complejo-ub.vercel.app',
       DB_HOST: DB.host, DB_PORT: String(DB.port), DB_USER: DB.user, DB_PASSWORD: DB.password, DB_NAME: DB.database,
       JWT_SECRET: 'secreto_solo_para_pruebas', OTP_MASTER_CODE: '',
       SMTP_HOST: '127.0.0.1', SMTP_PORT: '1', SMTP_USER: 'prueba@prueba.local', SMTP_PASSWORD: 'x',
@@ -120,8 +121,10 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
     ok(await api('PUT', '/partidos/abc/estado', tk.adm, { estado: 'SUSPENDIDO' }), 400);
     const cors = await fetch(`${URL_API}/health`, { headers: { Origin: 'https://malicioso.com' } });
     assert.equal(cors.headers.get('access-control-allow-origin'), null);
-    const vercel = await fetch(`${URL_API}/health`, { headers: { Origin: 'https://algo.vercel.app' } });
-    assert.equal(vercel.headers.get('access-control-allow-origin'), 'https://algo.vercel.app');
+    const vercelAjeno = await fetch(`${URL_API}/health`, { headers: { Origin: 'https://algo.vercel.app' } });
+    assert.equal(vercelAjeno.headers.get('access-control-allow-origin'), null);
+    const vercelProd = await fetch(`${URL_API}/health`, { headers: { Origin: 'https://frontend-complejo-ub.vercel.app' } });
+    assert.equal(vercelProd.headers.get('access-control-allow-origin'), 'https://frontend-complejo-ub.vercel.app');
   });
 
   it('Login: refleja inasistencias reales, bloquea cuentas inactivas y fuerza bruta', async () => {

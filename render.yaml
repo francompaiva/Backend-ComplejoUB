@@ -12,7 +12,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: CORS_ORIGIN
-        value: "*"
+        value: "https://frontend-complejo-ub.vercel.app"
       - key: JWT_SECRET
         generateValue: true
       - key: DB_HOST

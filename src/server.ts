@@ -6,30 +6,26 @@ import { initDatabase } from './config/database.js';
 import { errorHandler } from './middlewares/error.middleware.js';
 import { swaggerDocument } from './config/swagger.js';
 import apiRoutes from './routes.js';
+import { esOrigenPermitido, parsearOrigenesCors } from './config/cors.js';
 
 const app = express();
 
 // Render antepone un proxy: necesario para conocer la IP real del cliente.
 app.set('trust proxy', 1);
 
-const ORIGENES_CONFIGURADOS = ENV.CORS_ORIGIN.split(',')
-  .map((o) => o.trim().replace(/\/$/, ''))
-  .filter((o) => o && o !== '*');
+const ORIGENES_CONFIGURADOS = parsearOrigenesCors(ENV.CORS_ORIGIN);
 
-function origenPermitido(origin: string): boolean {
-  if (ORIGENES_CONFIGURADOS.includes(origin)) return true;
-  try {
-    const { hostname, protocol } = new URL(origin);
-    if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
-    return protocol === 'https:' && hostname.endsWith('.vercel.app');
-  } catch {
-    return false;
-  }
+if (ENV.NODE_ENV === 'production' && ORIGENES_CONFIGURADOS.length === 0) {
+  console.warn(
+    '[CORS] Advertencia: CORS_ORIGIN no define orígenes válidos en producción; ' +
+    'las solicitudes cross-origin desde navegadores serán rechazadas.'
+  );
 }
 
 // Middlewares globales
 app.use(cors({
-  origin: (origin, callback) => callback(null, !origin || origenPermitido(origin)),
+  origin: (origin, callback) =>
+    callback(null, !origin || esOrigenPermitido(origin, ORIGENES_CONFIGURADOS, ENV.NODE_ENV)),
   credentials: true,
 }));
 
