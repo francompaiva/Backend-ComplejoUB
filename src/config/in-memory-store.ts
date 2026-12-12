@@ -28,7 +28,14 @@ export interface UsuarioModel {
   email_verificado?: boolean;
   codigo_verificacion?: string | null;
   codigo_expiracion?: string | null;
+  otp_intentos?: number;
   created_at: string;
+}
+
+export interface AuthRateLimitEntry {
+  intentos: number;
+  bloqueadoHasta: number | null;
+  ultimoEvento: number;
 }
 
 export interface CanchaModel {
@@ -462,6 +469,8 @@ export class InMemoryStore {
     { id: 1, fk_usuario_id: 1, accion: 'CREAR_TORNEO', entidad_afectada: 'torneo', entidad_id: 1, detalles: '{"nombre":"Copa Verano - Fútbol 5"}', ip_address: '127.0.0.1', created_at: new Date().toISOString() },
     { id: 2, fk_usuario_id: 1, accion: 'GENERAR_FIXTURE', entidad_afectada: 'partido', entidad_id: 1, detalles: '{"torneo_id":1,"fechas":4}', ip_address: '127.0.0.1', created_at: new Date().toISOString() },
   ];
+
+  authRateLimits: Map<string, AuthRateLimitEntry> = new Map();
 }
 
 export const store = new InMemoryStore();

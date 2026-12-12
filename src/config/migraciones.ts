@@ -10,6 +10,7 @@ const COLUMNAS: Array<{ tabla: string; columna: string; definicion: string }> = 
   { tabla: 'cancha', columna: 'eliminada', definicion: 'BOOLEAN NOT NULL DEFAULT false' },
   { tabla: 'reserva', columna: 'saldo_abonado', definicion: 'BOOLEAN NOT NULL DEFAULT false' },
   { tabla: 'lista_espera', columna: 'notificado_at', definicion: 'DATETIME NULL' },
+  { tabla: 'usuario', columna: 'otp_intentos', definicion: 'INT NOT NULL DEFAULT 0' },
 ];
 
 const TABLA_GOLES = `
@@ -25,6 +26,15 @@ const TABLA_GOLES = `
     CONSTRAINT fk_gol_partido FOREIGN KEY (fk_partido_id) REFERENCES partido(id) ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT fk_gol_equipo FOREIGN KEY (fk_equipo_id) REFERENCES equipo(id) ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT fk_gol_usuario FOREIGN KEY (fk_usuario_id) REFERENCES usuario(id) ON DELETE CASCADE ON UPDATE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
+
+const TABLA_AUTH_RATE_LIMIT = `
+  CREATE TABLE IF NOT EXISTS auth_rate_limit (
+    clave VARCHAR(180) PRIMARY KEY,
+    intentos INT NOT NULL DEFAULT 0,
+    bloqueado_hasta DATETIME NULL,
+    ultimo_evento DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_rate_limit_intentos CHECK (intentos >= 0)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 
 export async function aplicarMigraciones(pool: Pool): Promise<string[]> {
@@ -61,6 +71,12 @@ export async function aplicarMigraciones(pool: Pool): Promise<string[]> {
   if (!(await hayTabla('gol_partido'))) {
     await pool.query(TABLA_GOLES);
     aplicadas.push('gol_partido');
+  }
+
+  if (!(await hayTabla('auth_rate_limit'))) {
+    await pool.query(TABLA_AUTH_RATE_LIMIT);
+    await pool.query('CREATE INDEX idx_auth_rate_limit_bloqueado ON auth_rate_limit(bloqueado_hasta)');
+    aplicadas.push('auth_rate_limit');
   }
 
   // Permite volver a reservar turnos cancelados en bases con el esquema anterior.

@@ -68,7 +68,7 @@ export class EmailService {
           console.log(`[EmailService] ✅ Conexión SMTP verificada exitosamente. Listo para entregar correos a bandejas reales.`);
         }
       });
-    } else {
+    } else if (ENV.NODE_ENV !== 'production') {
       // Modo Desarrollo / Fallback: Ethereal con timeout ágil o simulación por consola
       try {
         const testAccountPromise = nodemailer.createTestAccount();
@@ -98,6 +98,8 @@ export class EmailService {
         this.isEthereal = true;
         console.log('[EmailService] SMTP no configurado / Ethereal no disponible. Modo consola activado para códigos OTP.');
       }
+    } else {
+      console.error('[EmailService] ❌ Ni BREVO_API_KEY ni credenciales SMTP están configurados en producción.');
     }
   }
 
@@ -160,22 +162,33 @@ export class EmailService {
 
     if (ENV.BREVO.API_KEY) return this.enviarPorApi(email, asunto, htmlContent);
 
-    // Sin envío por API, el código queda en los registros del servidor para poder activar cuentas.
-    console.log('\n======================================================');
-    console.log(`📧 [EMAIL OTP] Destinatario: ${email}`);
-    console.log(`🔑 CÓDIGO DE ACTIVACIÓN: ${codigo}`);
-    if (this.isEthereal || !this.isConfigured) {
+    // Nunca exponer códigos OTP ni secretos en logs de producción o cuando hay SMTP real configurado.
+    const puedeLoguearOtpEnConsola = ENV.NODE_ENV !== 'production' && (this.isEthereal || !this.isConfigured);
+    if (puedeLoguearOtpEnConsola) {
+      console.log('\n======================================================');
+      console.log(`📧 [EMAIL OTP] Destinatario: ${email}`);
+      console.log(`🔑 CÓDIGO OTP: ${codigo}`);
       console.log(`ℹ️  [Modo Pruebas / Dev] El sistema está usando simulación local.`);
       console.log(`⚠️  Nota: Sin SMTP configurado, los correos NO se entregan a bandejas reales.`);
       if (ENV.AUTH?.OTP_MASTER_CODE) {
-        console.log(`💡 Para activar la cuenta: ingresa el código ${codigo} o el bypass maestro ${ENV.AUTH.OTP_MASTER_CODE}.`);
+        console.log(`💡 Para validar: ingresa el código ${codigo} o el bypass maestro ${ENV.AUTH.OTP_MASTER_CODE}.`);
       } else {
-        console.log(`💡 Para activar la cuenta: ingresa el código ${codigo}.`);
+        console.log(`💡 Para validar: ingresa el código ${codigo}.`);
       }
+      console.log('======================================================\n');
     }
-    console.log('======================================================\n');
 
     if (!this.transporter) {
+      if (ENV.NODE_ENV === 'production') {
+        console.error('[EmailService] ❌ No hay transportador de correo configurado en producción (BREVO_API_KEY o SMTP).');
+        return {
+          success: false,
+          delivered: false,
+          isSandbox: false,
+          message: 'Servicio de correo no disponible en producción.',
+          error: 'EMAIL_NOT_CONFIGURED',
+        };
+      }
       return {
         success: true,
         delivered: false,
@@ -199,7 +212,7 @@ export class EmailService {
 
       const result: any = await Promise.race([sendPromise, timeoutPromise]);
       if (result && result.timedOut) {
-        console.warn(`[EmailService] ⏱️ Timeout (12s) al conectar con SMTP para enviar a ${email}. Código registrado en consola.`);
+        console.warn(`[EmailService] ⏱️ Timeout (12s) al conectar con SMTP para enviar a ${email}.`);
         return {
           success: false,
           delivered: false,

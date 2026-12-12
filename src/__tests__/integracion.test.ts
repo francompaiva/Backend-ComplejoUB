@@ -77,7 +77,7 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
     }
     await db.query(`SET @SEED_PASSWORD_HASH = '${await bcrypt.hash(CLAVE, 4)}';\n${leer('seeds.sql')}`);
     // Simula la base anterior al cambio: las migraciones deben completarla sin perder datos.
-    await db.query('DROP TABLE gol_partido; ALTER TABLE torneo DROP COLUMN premio; ALTER TABLE equipo DROP COLUMN puntos_penalizacion; ALTER TABLE cancha DROP COLUMN eliminada; ALTER TABLE lista_espera DROP COLUMN notificado_at; ALTER TABLE reserva DROP COLUMN saldo_abonado');
+    await db.query('DROP TABLE gol_partido, auth_rate_limit; ALTER TABLE torneo DROP COLUMN premio; ALTER TABLE equipo DROP COLUMN puntos_penalizacion; ALTER TABLE cancha DROP COLUMN eliminada; ALTER TABLE lista_espera DROP COLUMN notificado_at; ALTER TABLE reserva DROP COLUMN saldo_abonado; ALTER TABLE usuario DROP COLUMN otp_intentos');
     await db.query("SET time_zone = '+00:00'");
     await arrancar();
     const cuentas = { sup: 'admin@complejoub.com', adm: 'operador@complejoub.com', arb: 'arbitro@complejoub.com', lucas: 'lucas@gmail.com', mateo: 'mateo@gmail.com', juan: 'juan@gmail.com', diego: 'diego@gmail.com', gonza: 'gonzalo@gmail.com', julian: 'julian@gmail.com', enzo: 'enzo@gmail.com', sanc: 'sancionado@gmail.com' };
@@ -104,7 +104,8 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
   it('Migraciones: completan una base anterior conservando sus datos', async () => {
     assert.equal((await q('SELECT COUNT(*) n FROM equipo WHERE puntos_penalizacion = 0'))[0].n, 4);
     assert.equal((await q('SELECT COUNT(*) n FROM gol_partido'))[0].n, 0);
-    assert.equal((await q('SELECT COUNT(*) n FROM usuario'))[0].n, 14);
+    assert.equal((await q('SELECT COUNT(*) n FROM auth_rate_limit'))[0].n, 0);
+    assert.equal((await q('SELECT COUNT(*) n FROM usuario WHERE otp_intentos = 0'))[0].n, 14);
   });
 
   it('Seguridad: verificación, datos personales, permisos y errores', async () => {
@@ -523,6 +524,10 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
       ok(await api('POST', '/auth/restablecer', undefined, { email, codigo: '654321', contrasena: 'Intrusa123' }), 400);
       ok(await api('POST', '/auth/login', undefined, { email, contrasena: CLAVE }));
     }
+    // Reiniciar el servidor entre la solicitud y el restablecimiento no debe invalidar códigos vigentes
+    servidor.kill();
+    await new Promise((r) => setTimeout(r, 800));
+    await arrancar();
     const [{ c }] = await q("SELECT codigo_verificacion c FROM usuario WHERE email = 'enzo@gmail.com'");
     ok(await api('POST', '/auth/restablecer', undefined, { email: 'enzo@gmail.com', codigo: c === '000000' ? '111111' : '000000', contrasena: 'Otra12345' }), 400);
     ok(await api('POST', '/auth/restablecer', undefined, { email: 'enzo@gmail.com', codigo: c, contrasena: 'Otra12345' }));

@@ -7,6 +7,8 @@ import { EquiposService } from '../modules/equipos/equipos.service.js';
 import { AdminService } from '../modules/admin/admin.service.js';
 import { store } from '../config/in-memory-store.js';
 import { esOrigenPermitido, parsearOrigenesCors } from '../config/cors.js';
+import { EmailService } from '../modules/email/email.service.js';
+import { ENV } from '../config/env.js';
 
 // Fechas relativas a hoy (Argentina): las pruebas no dependen del calendario.
 const enDias = (n: number) => new Date(Date.now() - 3 * 3600000 + n * 86400000).toISOString().slice(0, 10);
@@ -868,6 +870,79 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
     assert.equal(esOrigenPermitido('http://localhost:5173', permitidos, 'development'), true);
     assert.equal(esOrigenPermitido('http://127.0.0.1:5173', permitidos, 'development'), true);
     assert.equal(esOrigenPermitido('https://phishing-ub.vercel.app', permitidos, 'development'), false);
+  });
+
+  it('Seguridad OTP Logs: en producción nunca imprime códigos OTP ni usa Ethereal', async () => {
+    const prevEnv = ENV.NODE_ENV;
+    const prevBrevo = ENV.BREVO.API_KEY;
+    const prevSmtpUser = ENV.SMTP.USER;
+    const prevSmtpPass = ENV.SMTP.PASSWORD;
+    const logs: string[] = [];
+    const origLog = console.log;
+    const origErr = console.error;
+    console.log = (...args: any[]) => logs.push(args.map(String).join(' '));
+    console.error = (...args: any[]) => logs.push(args.map(String).join(' '));
+
+    try {
+      ENV.NODE_ENV = 'production';
+      ENV.BREVO.API_KEY = '';
+      ENV.SMTP.USER = '';
+      ENV.SMTP.PASSWORD = '';
+
+      const servicioProd = new EmailService();
+      const res = await servicioProd.enviarCodigoRecuperacion('cliente@complejoub.com', 'Cliente', '739184');
+
+      assert.equal(res.success, false);
+      assert.equal(res.delivered, false);
+      assert.equal(res.error, 'EMAIL_NOT_CONFIGURED');
+      assert.equal(logs.some((linea) => linea.includes('739184')), false);
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+      ENV.NODE_ENV = prevEnv;
+      ENV.BREVO.API_KEY = prevBrevo;
+      ENV.SMTP.USER = prevSmtpUser;
+      ENV.SMTP.PASSWORD = prevSmtpPass;
+    }
+  });
+
+  it('Seguridad Recuperación: invalida el código al 5.º intento fallido y exige código de 6 dígitos', async () => {
+    const emailRec = `rec.${Date.now()}@test.com`;
+    store.usuarios.push({
+      id: 8801,
+      nombre: 'Usuario Recuperacion Test',
+      email: emailRec,
+      contrasena_hash: 'hash_previo',
+      rol: 'Cliente',
+      inasistencias: 0,
+      estado_cuenta: 'Activa',
+      suspension_hasta: null,
+      email_verificado: true,
+      otp_intentos: 0,
+      created_at: new Date().toISOString(),
+    });
+
+    await authService.solicitarRecuperacion(emailRec);
+    const usuario = store.usuarios.find((u) => u.email === emailRec)!;
+    assert.match(String(usuario.codigo_verificacion), /^\d{6}$/);
+
+    // Un código malformado se rechaza sin consumir intentos ni hashear
+    await assert.rejects(
+      async () => await authService.restablecerContrasena(emailRec, 'abc', 'NuevaClave123'),
+      (err: any) => err.statusCode === 400
+    );
+    assert.equal(usuario.otp_intentos, 0);
+
+    // 5 intentos fallidos de 6 dígitos invalidan el código vigente
+    const codigoErroneo = usuario.codigo_verificacion === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 5; i++) {
+      await assert.rejects(
+        async () => await authService.restablecerContrasena(emailRec, codigoErroneo, 'NuevaClave123'),
+        (err: any) => err.statusCode === 400
+      );
+    }
+    assert.equal(usuario.codigo_verificacion, null);
+    assert.equal(usuario.otp_intentos, 5);
   });
 });
 
