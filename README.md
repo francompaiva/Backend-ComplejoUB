@@ -109,7 +109,7 @@ DB_USER=root
 DB_PASSWORD=tu_password_local_mysql
 DB_NAME=complejo_deportivo
 JWT_SECRET=reemplazar_por_una_clave_propia
-JWT_EXPIRES_IN=7d
+JWT_EXPIRES_IN=8h
 CORS_ORIGIN=http://localhost:5173
 ```
 

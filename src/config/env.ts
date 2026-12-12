@@ -17,7 +17,7 @@ export const ENV = {
   },
   JWT: {
     SECRET: process.env.JWT_SECRET || (ES_TEST ? 'test_jwt_secret_only_for_unit_tests' : ''),
-    EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
+    EXPIRES_IN: process.env.JWT_EXPIRES_IN || '8h',
   },
   SEED: {
     INITIAL_PASSWORD: process.env.INITIAL_SEED_PASSWORD || process.env.ADMIN_INITIAL_PASSWORD || '',
