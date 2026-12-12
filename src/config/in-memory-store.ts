@@ -434,10 +434,10 @@ export class InMemoryStore {
   ];
 
   equipoJugadores: EquipoJugadorModel[] = [
-    { fk_equipo_id: 1, fk_usuario_id: 4, dorsal: 10, es_capitan: true, estado_invitacion: 'ACEPTADA', fecha_alta: new Date().toISOString() },
-    { fk_equipo_id: 2, fk_usuario_id: 5, dorsal: 10, es_capitan: true, estado_invitacion: 'ACEPTADA', fecha_alta: new Date().toISOString() },
-    { fk_equipo_id: 3, fk_usuario_id: 6, dorsal: 1, es_capitan: true, estado_invitacion: 'ACEPTADA', fecha_alta: new Date().toISOString() },
-    { fk_equipo_id: 4, fk_usuario_id: 7, dorsal: 10, es_capitan: true, estado_invitacion: 'ACEPTADA', fecha_alta: new Date().toISOString() },
+    { fk_equipo_id: 1, fk_usuario_id: 4, dorsal: null, es_capitan: true, estado_invitacion: 'ACEPTADA', fecha_alta: new Date().toISOString() },
+    { fk_equipo_id: 2, fk_usuario_id: 5, dorsal: null, es_capitan: true, estado_invitacion: 'ACEPTADA', fecha_alta: new Date().toISOString() },
+    { fk_equipo_id: 3, fk_usuario_id: 6, dorsal: null, es_capitan: true, estado_invitacion: 'ACEPTADA', fecha_alta: new Date().toISOString() },
+    { fk_equipo_id: 4, fk_usuario_id: 7, dorsal: null, es_capitan: true, estado_invitacion: 'ACEPTADA', fecha_alta: new Date().toISOString() },
   ];
 
   partidos: PartidoModel[] = [

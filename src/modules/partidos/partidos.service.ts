@@ -278,6 +278,12 @@ export class PartidosService {
             400,
           );
         }
+        if (tarjetas.length > 0) {
+          throw new AppError(
+            "En tenis y pádel no se registran tarjetas: anotá las advertencias del juez en las observaciones.",
+            400,
+          );
+        }
       }
       if (!PENDIENTES.includes(partido.estado) && tarjetas.length > 0) {
         throw new AppError(

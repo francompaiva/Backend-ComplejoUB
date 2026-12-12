@@ -305,31 +305,13 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
           torneoId: 3,
           nombreEquipo: 'Equipo DNI Invalido',
           players: [
-            { name: 'Lucas Diaz', dni: '40123456', position: 'Delantero' },
-            { name: 'Jugador Mal DNI', dni: 'DNI1234', position: 'Defensor' }
+            { name: 'Lucas Diaz', dni: '40123456' },
+            { name: 'Jugador Mal DNI', dni: 'DNI1234' }
           ]
         });
       },
       (err: any) => {
         return err.statusCode === 400 && err.message.includes('DNI');
-      }
-    );
-  });
-
-  it('Validación de Posición: Inscribir jugador con posición inválida para el deporte debe ser rechazado', async () => {
-    await assert.rejects(
-      async () => {
-        await equiposService.inscribirEquipo(4, {
-          torneoId: 3, // Fútbol 5
-          nombreEquipo: 'Equipo Posicion Invalida',
-          players: [
-            { name: 'Lucas Diaz', dni: '40123456', position: 'Delantero' },
-            { name: 'Jugador Tenista en Futbol', dni: '38123456', position: 'Drive' } // 'Drive' no es válida para Fútbol 5
-          ]
-        });
-      },
-      (err: any) => {
-        return err.statusCode === 400 && err.message.includes('posición');
       }
     );
   });
@@ -340,18 +322,17 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       torneoId: 3,
       nombreEquipo: `Equipo Historial Test ${Date.now()}`,
       players: [
-        { name: 'Lucas Diaz', dni: '40123456', position: 'Delantero' },
-        { name: 'Juan Paiva', dni: '42110339', position: 'Defensor' },
-        { name: 'Diego Lopez', dni: '40887652', position: 'Mediocampista' },
-        { name: 'Gonzalo Higuain', dni: '38109223', position: 'Delantero' },
-        { name: 'Julian Alvarez', dni: '41554912', position: 'Delantero' }
+        { name: 'Lucas Diaz', dni: '40123456' },
+        { name: 'Juan Paiva', dni: '42110339' },
+        { name: 'Diego Lopez', dni: '40887652' },
+        { name: 'Gonzalo Higuain', dni: '38109223' },
+        { name: 'Julian Alvarez', dni: '41554912' }
       ]
     });
 
     // 2. Invitar al usuario 5 (email: mateo@gmail.com)
     await equiposService.invitarJugador(eq.id, 4, {
       emailUsuario: 'mateo@gmail.com',
-      dorsal: 7
     });
 
     // 3. Usuario 5 acepta la invitación
@@ -374,8 +355,8 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       torneoId: 2,
       nombreEquipo: `Pareja Padel Test ${Date.now()}`,
       players: [
-        { name: 'Enzo Fernandez', dni: '42991442', position: 'Drive' },
-        { name: 'Rodrigo De Paul', dni: '39001992', position: 'Revés' }
+        { name: 'Enzo Fernandez', dni: '42991442' },
+        { name: 'Rodrigo De Paul', dni: '39001992' }
       ]
     });
 
@@ -390,6 +371,8 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
     assert.ok(companeroPersistido, 'El compañero debe estar en la nómina');
     assert.equal(companeroPersistido.estado_invitacion, 'PENDIENTE', 'El compañero debe aceptar la invitación para integrar el plantel');
     assert.equal(companeroPersistido.es_capitan, false, 'El compañero no debe tener bandera es_capitan');
+    // Posiciones y números de camiseta se definen en la cancha: no se piden ni se guardan.
+    assert.ok(eq.jugadores.every((j: any) => j.dorsal == null), 'No se asignan números de camiseta');
   });
 
   it('Validación de Jugadores No Registrados: Inscribir un DNI no registrado debe ser rechazado', async () => {
@@ -399,8 +382,8 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
           torneoId: 2,
           nombreEquipo: `Pareja No Registrada ${Date.now()}`,
           players: [
-            { name: 'Juan Paiva', dni: '42110339', position: 'Drive' },
-            { name: 'Fantasma Desconocido', dni: '99887766', position: 'Revés' }
+            { name: 'Juan Paiva', dni: '42110339' },
+            { name: 'Fantasma Desconocido', dni: '99887766' }
           ]
         });
       },
@@ -419,8 +402,8 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
           torneoId: 2,
           nombreEquipo: `Segundo Equipo Padel ${Date.now()}`,
           players: [
-            { name: 'Gonzalo Higuain', dni: '38109223', position: 'Drive' },
-            { name: 'Rodrigo De Paul', dni: '39001992', position: 'Revés' } // Ya está en Torneo 2
+            { name: 'Gonzalo Higuain', dni: '38109223' },
+            { name: 'Rodrigo De Paul', dni: '39001992' } // Ya está en Torneo 2
           ]
         });
       },
@@ -447,8 +430,8 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
       torneoId: tNuevo.id,
       nombreEquipo: `Equipo Multi-Torneo ${Date.now()}`,
       players: [
-        { name: 'Enzo Fernandez', dni: '42991442', position: 'Drive' },
-        { name: 'Rodrigo De Paul', dni: '39001992', position: 'Revés' }
+        { name: 'Enzo Fernandez', dni: '42991442' },
+        { name: 'Rodrigo De Paul', dni: '39001992' }
       ]
     });
 
@@ -466,8 +449,8 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
           torneoId: 2,
           nombreEquipo: `Equipo DNI Repetido ${Date.now()}`,
           players: [
-            { name: 'Gonzalo Higuain', dni: '38109223', position: 'Drive' },
-            { name: 'Gonzalo Clon', dni: '38109223', position: 'Revés' } // Mismo DNI
+            { name: 'Gonzalo Higuain', dni: '38109223' },
+            { name: 'Gonzalo Clon', dni: '38109223' } // Mismo DNI
           ]
         });
       },
@@ -485,7 +468,7 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
           torneoId: 2,
           nombreEquipo: `Padel Sin Pareja ${Date.now()}`,
           players: [
-            { name: 'Gonzalo Higuain', dni: '38109223', position: 'Drive' }
+            { name: 'Gonzalo Higuain', dni: '38109223' }
           ]
         });
       },
@@ -639,11 +622,11 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
           torneoId: 3,
           nombreEquipo: 'Equipo Arbitro Prohibido',
           players: [
-            { name: 'Sebastian Norjean', dni: '32333444', position: 'Defensor' },
-            { name: 'Mateo Fernandez', dni: '41229400', position: 'Arquero' },
-            { name: 'Juan Paiva', dni: '41998822', position: 'Delantero' },
-            { name: 'Diego Lopez', dni: '39112233', position: 'Defensor' },
-            { name: 'Gonzalo Higuain', dni: '38109223', position: 'Delantero' }
+            { name: 'Sebastian Norjean', dni: '32333444' },
+            { name: 'Mateo Fernandez', dni: '41229400' },
+            { name: 'Juan Paiva', dni: '41998822' },
+            { name: 'Diego Lopez', dni: '39112233' },
+            { name: 'Gonzalo Higuain', dni: '38109223' }
           ]
         });
       },
@@ -670,11 +653,11 @@ describe('Reglas de Negocio - Complejo Deportivo UB', () => {
           torneoId: tArbitroTest.id,
           nombreEquipo: 'Equipo Con Arbitro Prohibido',
           players: [
-            { name: 'Lucas Diaz', dni: '40123456', position: 'Delantero' },
-            { name: 'Marcos Perez', dni: '33444555', position: 'Defensor' }, // Arbitro
-            { name: 'Juan Paiva', dni: '41998822', position: 'Delantero' },
-            { name: 'Diego Lopez', dni: '39112233', position: 'Defensor' },
-            { name: 'Mateo Fernandez', dni: '41229400', position: 'Arquero' }
+            { name: 'Lucas Diaz', dni: '40123456' },
+            { name: 'Marcos Perez', dni: '33444555' }, // Arbitro
+            { name: 'Juan Paiva', dni: '41998822' },
+            { name: 'Diego Lopez', dni: '39112233' },
+            { name: 'Mateo Fernandez', dni: '41229400' }
           ]
         });
       },

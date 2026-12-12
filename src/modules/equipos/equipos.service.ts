@@ -18,17 +18,7 @@ export interface InscribirEquipoDTO {
 export interface InvitarJugadorDTO {
   emailUsuario?: string;
   dni?: string;
-  dorsal?: number;
 }
-
-export function getPosicionesValidas(deporte?: string): string[] {
-  const dep = (deporte || '').toLowerCase();
-  if (dep.includes('padel') || dep.includes('pádel')) return ['Drive', 'Revés'];
-  if (dep.includes('tenis')) return ['Single', 'Dobles', 'Drive', 'Revés'];
-  return ['Arquero', 'Defensor', 'Mediocampista', 'Delantero'];
-}
-
-const esDeporteSinDorsal = (deporte: string) => deporte === 'Padel' || deporte === 'Tenis';
 
 /** Una suspensión solo impide participar mientras no haya vencido. */
 function estaSuspendido(u: any): boolean {
@@ -46,7 +36,6 @@ export function ocultarDatosPersonales(equipo: any, rol?: string): any {
       fk_equipo_id: j.fk_equipo_id,
       fk_usuario_id: j.fk_usuario_id,
       nombre: j.nombre,
-      dorsal: j.dorsal,
       es_capitan: j.es_capitan,
       estado_invitacion: j.estado_invitacion,
     })),
@@ -76,11 +65,11 @@ export class EquiposService {
       const porEquipo = new Map<number, any[]>();
       if (rows.length > 0) {
         const [jugadores]: any = await pool.query(
-          `SELECT ej.*, u.nombre, u.email, u.telefono, u.dni, u.posicion_preferida
+          `SELECT ej.*, u.nombre, u.email, u.telefono, u.dni
            FROM equipo_jugador ej
            JOIN usuario u ON ej.fk_usuario_id = u.id
            WHERE ej.fk_equipo_id IN (?) AND ej.estado_invitacion <> 'RECHAZADA'
-           ORDER BY ej.es_capitan DESC, ej.dorsal ASC`,
+           ORDER BY ej.es_capitan DESC, u.nombre ASC`,
           [rows.map((eq: any) => eq.id)]
         );
         for (const j of jugadores) {
@@ -259,15 +248,14 @@ export class EquiposService {
 
     const rawPlayerList: any[] = data.players || (data as any).jugadores || [];
 
-    // Validaciones estrictas de DNI (7 u 8 dígitos numéricos, sin letras ni símbolos) y posición reglamentaria
+    // Validaciones estrictas de DNI (7 u 8 dígitos numéricos, sin letras ni símbolos).
+    // Posiciones y números de camiseta no se registran: se definen en la cancha.
     const DNI_REGEX = /^\d{7,8}$/;
-    const posicionesValidas = getPosicionesValidas(torneo.deporte);
 
     if (Array.isArray(rawPlayerList) && rawPlayerList.length > 0) {
       for (let i = 0; i < rawPlayerList.length; i++) {
         const p = rawPlayerList[i];
         const dni = String(p.dni || p.documento || '').replace(/\D/g, '').trim();
-        const pos = String(p.position || p.posicion || '').trim();
 
         if (!dni) {
           throw new AppError(`El DNI del jugador #${i + 1} es obligatorio`, 400);
@@ -275,16 +263,6 @@ export class EquiposService {
         if (!DNI_REGEX.test(dni)) {
           throw new AppError(
             `El DNI '${dni}' del jugador #${i + 1} es inválido: debe contener exactamente 7 u 8 dígitos numéricos sin letras, espacios, puntos ni símbolos`,
-            400
-          );
-        }
-        if (!pos) {
-          throw new AppError(`La posición del jugador #${i + 1} es obligatoria`, 400);
-        }
-        const isPosValid = posicionesValidas.some(v => v.localeCompare(pos, undefined, { sensitivity: 'accent' }) === 0);
-        if (!isPosValid) {
-          throw new AppError(
-            `La posición '${pos}' del jugador #${i + 1} no es válida para ${torneo.deporte}. Posiciones permitidas: ${posicionesValidas.join(', ')}`,
             400
           );
         }
@@ -375,7 +353,7 @@ export class EquiposService {
       const pool = getPool()!;
 
       // 1. Validar existencia y disponibilidad de cada compañero en MySQL antes de abrir transacción
-      const resolvedTeammates: Array<{ user: any; dni: string; position: string; dorsal?: number }> = [];
+      const resolvedTeammates: Array<{ user: any; dni: string }> = [];
       for (let i = 0; i < teammates.length; i++) {
         const p = teammates[i];
         const dni = String(p.dni || p.documento || '').replace(/\D/g, '').trim();
@@ -408,13 +386,10 @@ export class EquiposService {
         resolvedTeammates.push({
           user: playerUser,
           dni,
-          position: String(p.position || p.posicion || '').trim(),
-          dorsal: p.dorsal ? Number(p.dorsal) : undefined,
         });
       }
 
       // 2. Ejecutar inserción en transacción MySQL atómica
-      const sinDorsal = esDeporteSinDorsal(torneo.deporte);
       const equipoId = await enTransaccion(async (connection) => {
         // Bloquear el torneo ordena las inscripciones simultáneas y evita exceder el cupo
         const [tRows]: any = await connection.query(
@@ -456,21 +431,17 @@ export class EquiposService {
         );
         const nuevoId = res.insertId;
 
-        // Registrar al capitán automáticamente en la nómina (dorsal 10 por defecto, capitán = true)
+        // Registrar al capitán automáticamente en la nómina
         await connection.query(
-          'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, ?, true, "ACEPTADA", NOW())',
-          [nuevoId, capitanId, sinDorsal ? null : 10]
+          'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, true, "ACEPTADA", NOW())',
+          [nuevoId, capitanId]
         );
 
         // Los compañeros quedan invitados: se suman al plantel recién cuando aceptan (RF-14 / RF-15)
-        for (let i = 0; i < resolvedTeammates.length; i++) {
-          const t = resolvedTeammates[i];
-          const defaultDorsal = (i + 1 === 10) ? 11 : (i + 1);
-          // Pádel y tenis no usan dorsales
-          const dorsal = sinDorsal ? null : t.dorsal || defaultDorsal;
+        for (const t of resolvedTeammates) {
           await connection.query(
-            'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, ?, false, "PENDIENTE", NULL)',
-            [nuevoId, t.user.id, dorsal]
+            'INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, es_capitan, estado_invitacion, fecha_respuesta) VALUES (?, ?, false, "PENDIENTE", NULL)',
+            [nuevoId, t.user.id]
           );
         }
         await notificar(
@@ -498,7 +469,7 @@ export class EquiposService {
       return this.getById(equipoId);
     } else {
       // 1. Validar existencia y disponibilidad de cada compañero en store
-      const resolvedTeammates: Array<{ user: any; dni: string; position: string; dorsal?: number }> = [];
+      const resolvedTeammates: Array<{ user: any; dni: string }> = [];
       for (let i = 0; i < teammates.length; i++) {
         const p = teammates[i];
         const dni = String(p.dni || p.documento || '').trim();
@@ -521,8 +492,6 @@ export class EquiposService {
         resolvedTeammates.push({
           user: playerUser,
           dni,
-          position: String(p.position || p.posicion || '').trim(),
-          dorsal: p.dorsal ? Number(p.dorsal) : undefined,
         });
       }
 
@@ -555,7 +524,7 @@ export class EquiposService {
       store.equipoJugadores.push({
         fk_equipo_id: newId,
         fk_usuario_id: capitanId,
-        dorsal: 10,
+        dorsal: null,
         es_capitan: true,
         estado_invitacion: 'ACEPTADA',
         fecha_alta: new Date().toISOString(),
@@ -563,13 +532,11 @@ export class EquiposService {
       });
 
       // Nómina completa de jugadores registrada
-      resolvedTeammates.forEach((t, idx) => {
-        const defaultDorsal = (idx + 1 === 10) ? 11 : (idx + 1);
-        const dorsal = t.dorsal || defaultDorsal;
+      resolvedTeammates.forEach((t) => {
         store.equipoJugadores.push({
           fk_equipo_id: newId,
           fk_usuario_id: t.user.id,
-          dorsal,
+          dorsal: null,
           es_capitan: false,
           estado_invitacion: 'PENDIENTE',
           fecha_alta: new Date().toISOString(),
@@ -601,10 +568,6 @@ export class EquiposService {
     const dniUsuario = String(data.dni ?? '').replace(/\D/g, '');
     if (!emailUsuario && !dniUsuario) throw new AppError('Indicá el DNI o el correo del jugador', 400);
     const equipo = await this.getById(equipoId);
-    const dorsal = data.dorsal === undefined || data.dorsal === null || esDeporteSinDorsal(equipo.deporte) ? null : Number(data.dorsal);
-    if (dorsal !== null && (!Number.isInteger(dorsal) || dorsal < 1 || dorsal > 99)) {
-      throw new AppError('El dorsal debe ser un número entre 1 y 99', 400);
-    }
 
     if (equipo.fk_capitan_id !== capitanId) {
       throw new AppError('Solo el capitán del equipo puede enviar invitaciones', 403);
@@ -663,14 +626,6 @@ export class EquiposService {
         }
         await this.validarNoParticipaEnTorneo(invitedUser.id, equipo.fk_torneo_id, invitedUser.nombre, undefined, 0, conn);
 
-        if (dorsal !== null) {
-          const [usado]: any = await conn.query(
-            "SELECT 1 FROM equipo_jugador WHERE fk_equipo_id = ? AND dorsal = ? AND fk_usuario_id <> ? AND estado_invitacion <> 'RECHAZADA' LIMIT 1",
-            [equipoId, dorsal, invitedUser.id]
-          );
-          if (usado.length > 0) throw new AppError(`El dorsal ${dorsal} ya está asignado en el equipo`, 409);
-        }
-
         // Un jugador que rechazó antes puede volver a ser invitado
         const [existing]: any = await conn.query(
           'SELECT estado_invitacion FROM equipo_jugador WHERE fk_equipo_id = ? AND fk_usuario_id = ?',
@@ -678,13 +633,13 @@ export class EquiposService {
         );
         if (existing.length > 0) {
           await conn.query(
-            "UPDATE equipo_jugador SET estado_invitacion = 'PENDIENTE', fecha_respuesta = NULL, dorsal = COALESCE(?, dorsal) WHERE fk_equipo_id = ? AND fk_usuario_id = ?",
-            [dorsal, equipoId, invitedUser.id]
+            "UPDATE equipo_jugador SET estado_invitacion = 'PENDIENTE', fecha_respuesta = NULL WHERE fk_equipo_id = ? AND fk_usuario_id = ?",
+            [equipoId, invitedUser.id]
           );
         } else {
           await conn.query(
-            "INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, dorsal, es_capitan, estado_invitacion) VALUES (?, ?, ?, false, 'PENDIENTE')",
-            [equipoId, invitedUser.id, dorsal]
+            "INSERT INTO equipo_jugador (fk_equipo_id, fk_usuario_id, es_capitan, estado_invitacion) VALUES (?, ?, false, 'PENDIENTE')",
+            [equipoId, invitedUser.id]
           );
         }
 
@@ -706,7 +661,7 @@ export class EquiposService {
       store.equipoJugadores.push({
         fk_equipo_id: equipoId,
         fk_usuario_id: invitedUser.id,
-        dorsal,
+        dorsal: null,
         es_capitan: false,
         estado_invitacion: 'PENDIENTE',
         fecha_alta: new Date().toISOString(),
@@ -733,7 +688,7 @@ export class EquiposService {
     if (isDbConnected()) {
       const pool = getPool()!;
       const [rows]: any = await pool.query(
-        `SELECT ej.fk_equipo_id as equipo_id, ej.fk_usuario_id, ej.dorsal, ej.es_capitan, ej.estado_invitacion, ej.fecha_alta,
+        `SELECT ej.fk_equipo_id as equipo_id, ej.fk_usuario_id, ej.es_capitan, ej.estado_invitacion, ej.fecha_alta,
                 e.nombre as equipo_nombre, e.fk_torneo_id as torneo_id, t.nombre as torneo_nombre, t.deporte,
                 u.nombre as capitan_nombre, u.email as capitan_email
          FROM equipo_jugador ej
@@ -755,7 +710,6 @@ export class EquiposService {
           equipo_id: ej.fk_equipo_id,
           fk_equipo_id: ej.fk_equipo_id,
           fk_usuario_id: ej.fk_usuario_id,
-          dorsal: ej.dorsal,
           es_capitan: ej.es_capitan,
           estado_invitacion: ej.estado_invitacion,
           fecha_alta: ej.fecha_alta,
@@ -779,7 +733,7 @@ export class EquiposService {
       const [rows]: any = await pool.query(
         `SELECT e.id as equipo_id, e.nombre as equipo_nombre, e.fk_torneo_id as torneo_id,
                 t.nombre as torneo_nombre, t.deporte, t.estado as torneo_estado, t.min_jugadores_equipo, t.max_jugadores_equipo,
-                ej.es_capitan, ej.dorsal, ej.estado_invitacion, ej.fecha_alta,
+                ej.es_capitan, ej.estado_invitacion, ej.fecha_alta,
                 u.nombre as capitan_nombre, u.email as capitan_email
          FROM equipo_jugador ej
          JOIN equipo e ON ej.fk_equipo_id = e.id
@@ -793,7 +747,7 @@ export class EquiposService {
       for (const eq of rows) {
         if (!eq.es_capitan) continue;
         const [plantel]: any = await pool.query(
-          `SELECT u.id, u.nombre, ej.dorsal, ej.es_capitan, ej.estado_invitacion
+          `SELECT u.id, u.nombre, ej.es_capitan, ej.estado_invitacion
            FROM equipo_jugador ej JOIN usuario u ON u.id = ej.fk_usuario_id
            WHERE ej.fk_equipo_id = ? ORDER BY ej.es_capitan DESC, u.nombre`,
           [eq.equipo_id]
@@ -817,7 +771,6 @@ export class EquiposService {
           deporte: t?.deporte || 'Futbol 5',
           torneo_estado: t?.estado || 'EN_CURSO',
           es_capitan: ej.es_capitan,
-          dorsal: ej.dorsal,
           estado_invitacion: ej.estado_invitacion,
           fecha_alta: ej.fecha_alta,
           capitan_nombre: cap?.nombre || '',

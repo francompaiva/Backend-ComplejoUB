@@ -246,12 +246,12 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
 
   it('RF-08/14/15/16: inscripción con invitaciones', async () => {
     const t = await crearTorneo();
-    const e1 = await inscribir(tk.lucas, t, 'E1', [{ dni: '40123456', position: 'Arquero' }, { dni: '41229400', position: 'Delantero' }]);
+    const e1 = await inscribir(tk.lucas, t, 'E1', [{ dni: '40123456' }, { dni: '41229400' }]);
     ok(e1, 201);
     assert.deepEqual((await q('SELECT fk_usuario_id u, estado_invitacion e FROM equipo_jugador WHERE fk_equipo_id = ? ORDER BY 1', [e1.d.id])), [{ u: 4, e: 'ACEPTADA' }, { u: 5, e: 'PENDIENTE' }]);
     ok(await inscribir(tk.mateo, t, 'E2'), 409);
     // Nadie puede hacerse pasar por capitán declarándolo en la nómina
-    ok(await inscribir(tk.juan, t, 'E3', [{ dni: '42110339', position: 'Arquero' }, { dni: '40887652', position: 'Arquero', isCaptain: true }, { dni: '38109223', position: 'Arquero', isCaptain: true }]), 400);
+    ok(await inscribir(tk.juan, t, 'E3', [{ dni: '42110339' }, { dni: '40887652', isCaptain: true }, { dni: '38109223', isCaptain: true }]), 400);
     const e2 = await inscribir(tk.juan, t, 'E2');
     ok(e2, 201);
     ok(await api('POST', `/equipos/${e2.d.id}/invitar`, tk.lucas, { dni: '40887652' }), 403);
@@ -297,8 +297,8 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
       await q('DELETE FROM torneo WHERE id = ?', [t]);
     }
     const t = await crearTorneo({ min_jugadores_equipo: 2 });
-    ok(await inscribir(tk.lucas, t, 'A', [{ dni: '40123456', position: 'Arquero' }, { dni: '41229400', position: 'Arquero' }]), 201);
-    ok(await inscribir(tk.juan, t, 'B', [{ dni: '42110339', position: 'Arquero' }, { dni: '40887652', position: 'Arquero' }]), 201);
+    ok(await inscribir(tk.lucas, t, 'A', [{ dni: '40123456' }, { dni: '41229400' }]), 201);
+    ok(await inscribir(tk.juan, t, 'B', [{ dni: '42110339' }, { dni: '40887652' }]), 201);
     const r = await api('POST', `/torneos/${t}/generar-fixture`, tk.adm, {});
     ok(r, 409);
     assert.match(r.e, /confirmados/);
@@ -375,13 +375,13 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
     assert.ok((await api('GET', '/equipos/mis-estadisticas', tk.lucas)).d.partidosJugados >= 2);
   });
 
-  it('RF-11: tenis y pádel por sets, sin empates ni goleadores', async () => {
+  it('RF-11: tenis y pádel por sets, sin empates, goleadores ni tarjetas', async () => {
     for (const x of [{ max_jugadores_equipo: 4 }, { min_jugadores_equipo: 1 }]) {
       ok(await api('POST', '/torneos', tk.adm, { nombre: 'PX', deporte: 'Padel', costo_inscripcion: 1, valor_partido: 1, max_equipos: 4, fecha_inicio: dia(10), fecha_fin: dia(12), ...x }), 400);
     }
     const t = await crearTorneo({ deporte: 'Padel', min_jugadores_equipo: 2 });
     for (const [cap, dniCap, comp, dni] of [['lucas', '40123456', 'mateo', '41229400'], ['juan', '42110339', 'diego', '40887652']]) {
-      const e = await inscribir(tk[cap], t, cap, [{ dni: dniCap, position: 'Drive' }, { dni, position: 'Drive' }]);
+      const e = await inscribir(tk[cap], t, cap, [{ dni: dniCap }, { dni }]);
       ok(e, 201);
       ok(await api('POST', `/equipos/invitaciones/${e.d.id}/responder`, tk[comp], { respuesta: 'ACEPTADA' }));
       ok(await api('POST', `/equipos/${e.d.id}/invitar`, tk[cap], { dni: '41554912' }), 400);
@@ -391,6 +391,8 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
     const [p] = await q('SELECT * FROM partido WHERE fk_torneo_id = ?', [t]);
     await q('UPDATE partido SET fecha = ? WHERE id = ?', [dia(-1), p.id]);
     for (const [a, b] of [[1, 1], [2, 2], [3, 0], [1, 0]]) ok(await api('PUT', `/partidos/${p.id}/resultado`, tk.adm, { golesLocal: a, golesVisitante: b }), 400);
+    const jug = (await q('SELECT fk_capitan_id FROM equipo WHERE id = ?', [p.fk_equipo_local_id]))[0].fk_capitan_id;
+    ok(await api('PUT', `/partidos/${p.id}/resultado`, tk.adm, { golesLocal: 2, golesVisitante: 1, tarjetas: [{ jugadorId: jug, equipoId: p.fk_equipo_local_id, tipo: 'AMARILLA', minuto: 5 }] }), 400);
     ok(await api('PUT', `/partidos/${p.id}/resultado`, tk.adm, { golesLocal: 2, golesVisitante: 1 }));
     const [c] = (await api('GET', `/torneos/${t}/posiciones`)).d;
     assert.deepEqual([c.nombre, c.puntos, c.diferencia_goles], [(await q('SELECT nombre FROM equipo WHERE id = ?', [p.fk_equipo_local_id]))[0].nombre, 3, 1]);
@@ -453,8 +455,7 @@ describe('Integración API + MySQL', { skip: !habilitado && 'Definí TEST_DB_NAM
     ok(await inscribir(tk.adm, t, 'Admin'), 403);
     const e = await inscribir(tk.lucas, t, 'Plantel');
     ok(e, 201);
-    ok(await api('POST', `/equipos/${e.d.id}/invitar`, tk.lucas, { dni: '41229400', dorsal: 10 }), 409);
-    ok(await api('POST', `/equipos/${e.d.id}/invitar`, tk.lucas, { dni: '41229400', dorsal: 7 }));
+    ok(await api('POST', `/equipos/${e.d.id}/invitar`, tk.lucas, { dni: '41229400' }));
     await q("UPDATE usuario SET estado_cuenta = 'Suspendida', suspension_hasta = DATE_ADD(NOW(), INTERVAL 5 DAY) WHERE id = 5");
     ok(await api('POST', `/equipos/invitaciones/${e.d.id}/responder`, tk.mateo, { respuesta: 'ACEPTADA' }), 403);
     ok(await api('PUT', '/admin/clientes/5/levantar-suspension', tk.lucas), 403);

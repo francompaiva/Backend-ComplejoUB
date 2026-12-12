@@ -161,12 +161,10 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
       },
       PlayerInscripcionDTO: {
         type: 'object',
-        required: ['dni', 'position'],
+        required: ['dni'],
         properties: {
           name: { type: 'string', example: 'Enzo Fernández', description: 'Opcional: se usa el nombre registrado de la cuenta' },
           dni: { type: 'string', example: '42991442', description: 'DNI de jugador registrado previamente en el sistema' },
-          position: { type: 'string', example: 'Mediocampista' },
-          dorsal: { type: 'integer', example: 8 },
         },
       },
       InscribirEquipoDTO: {
@@ -187,7 +185,6 @@ Para probar los endpoints protegidos, inicie sesión con \`POST /api/v1/auth/log
         properties: {
           emailUsuario: { type: 'string', format: 'email', example: 'jugador@ejemplo.com' },
           dni: { type: 'string', example: '38999111' },
-          dorsal: { type: 'integer', example: 7 },
         },
       },
       ResponderInvitacionDTO: {
@@ -1017,7 +1014,7 @@ Registra un equipo. El capitán queda confirmado y sus compañeros reciben una i
 - **Restricción de rol Árbitro:** Un usuario con rol \`Arbitro\` tiene terminantemente prohibido inscribir un equipo o figurar como jugador (HTTP 403 Forbidden).
 - **Búsqueda por DNI:** Cada jugador debe estar registrado previamente en el padrón con su DNI.
 - **RF-16 (Regla de unicidad por torneo):** Un jugador no puede integrar más de un equipo dentro del mismo certamen (HTTP 409). Sí puede participar en certámenes distintos.
-- **Cupos y posiciones:** Valida que la cantidad de jugadores cumpla el mínimo reglamentario del deporte y que las posiciones sean acordes (Arquero, Defensor, etc.).
+- **Cupos:** Valida que la cantidad de jugadores cumpla el mínimo y el máximo del torneo. Las posiciones y los números de camiseta no se registran: se definen en la cancha.
         `,
         tags: ['Equipos y Jugadores'],
         security: [{ bearerAuth: [] }],
@@ -1031,7 +1028,7 @@ Registra un equipo. El capitán queda confirmado y sus compañeros reciben una i
         },
         responses: {
           201: { description: 'Equipo inscripto y nómina persistida con éxito.' },
-          400: { description: 'Cupos insuficientes, posiciones inválidas, inscripciones cerradas o DNI de jugador no registrado.' },
+          400: { description: 'Cupos insuficientes, inscripciones cerradas o DNI de jugador no registrado.' },
           403: { description: 'El capitán no es cliente o está suspendido, o un jugador es Árbitro.' },
           404: { description: 'Torneo no encontrado.' },
           409: { description: 'El capitán o un jugador ya participa en otro equipo dentro de este mismo torneo.' },
@@ -1140,7 +1137,7 @@ Recupera los datos públicos de un usuario registrado a partir de su DNI.
           400: { description: 'Datos inválidos o plantel completo.' },
           403: { description: 'Solo el capitán puede invitar o el invitado tiene rol Árbitro.' },
           404: { description: 'Equipo o usuario no encontrado.' },
-          409: { description: 'Ya integra o fue invitado a un equipo del torneo, el dorsal está usado o la inscripción cerró.' },
+          409: { description: 'Ya integra o fue invitado a un equipo del torneo, o la inscripción cerró.' },
         },
       },
     },
@@ -1233,7 +1230,7 @@ Recupera los datos públicos de un usuario registrado a partir de su DNI.
       put: {
         summary: 'Registrar resultado oficial y cerrar acta de partido (Árbitro / Administrador)',
         description: `
-Carga el marcador, los goleadores y las tarjetas. Disponible una hora después del inicio.
+Carga el marcador, los goleadores y las tarjetas. Disponible una hora después del inicio. En tenis y pádel no hay goleadores ni tarjetas: las advertencias van en las observaciones.
 - **Tenis y pádel:** se cargan sets, con resultado 2-0 o 2-1, sin empates ni goleadores.
 - Con todos los partidos disputados, el torneo finaliza automáticamente.
 - Marca el partido en estado **DISPUTADO**.
